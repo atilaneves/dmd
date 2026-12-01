@@ -562,7 +562,7 @@ private Expression interpretFunction(UnionExp* pue, FuncDeclaration fd, InterSta
             /* Struct literals are passed by value, but we don't need to
              * copy them if they are passed as const
              */
-            if (earg.op == EXP.structLiteral && !(fparam.storageClass & (STC.const_ | STC.immutable_)))
+            if ((earg.op == EXP.structLiteral || ta.ty == Tsarray) && !(fparam.storageClass & (STC.const_ | STC.immutable_)))
                 earg = copyLiteral(earg).copy();
         }
         if (auto tee = earg.isThrownExceptionExp())
@@ -2969,8 +2969,7 @@ public:
             for (ClassDeclaration c = cd; c; c = c.baseClass)
                 totalFieldCount += c.fields.length;
 
-            if (totalFieldCount)
-                totalFieldCount -= cd.hasMonitor(); // skip __monitor field
+            totalFieldCount -= cd.hasMonitor(); // skip __monitor field
 
             auto elems = new Expressions(totalFieldCount);
             ptrdiff_t fieldsSoFar = totalFieldCount;
@@ -4309,6 +4308,8 @@ public:
                 foreach (j, newelem; *newelems)
                 {
                     newelem = paintTypeOntoLiteral(elemtype, newelem);
+                    if (elemtype.toBasetype().ty == Tsarray)
+                        newelem = copyLiteral(newelem).copy();
                     if (needsPostblit)
                     {
                         Expression x = evaluatePostblit(istate, newelem);

@@ -124,8 +124,6 @@ void test24308()
 /**************************************************/
 // https://github.com/dlang/dmd/issues/24309a
 
-static if (0)
-{
 __gshared long g_24309a = 1;
 
 int nz_24309a(int x) { return x == 0 ? 1 : x; }
@@ -152,7 +150,6 @@ ulong f_24309b(int p) { return 1 / nz_24309b(cast(ubyte)(0 < p)); }
 void test24309b()
 {
     assert(f_24309b(-5) == 1);
-}
 }
 
 /**************************************************/
@@ -497,15 +494,13 @@ void test24330()
 /***********************************************/
 // https://github.com/dlang/dmd/issues/24331
 
-static if (0)
-{
 byte f_24331a(int a) { return cast(byte)((a & 1) - ((a * -1) != 0)); }
 
 void test24331a()
 {
     assert(f_24331a(2) == -1);
 }
-}
+
 
 /***********************************************/
 // https://github.com/dlang/dmd/issues/24332
@@ -534,8 +529,6 @@ void test24333()
 /***********************************************/
 // https://github.com/dlang/dmd/issues/24309
 
-static if (0)
-{
 pragma(inline, true) long nz_24309c(long x) { return x == 0 ? 0 : x; }
 
 byte f_24309c(uint a, long b) { return cast(byte)(b / nz_24309c(cast(byte)(1 <= a))); }
@@ -548,6 +541,8 @@ void test24309c()
 /***********************************************/
 // https://github.com/dlang/dmd/issues/24325
 
+static if (0)
+{
 long f_24325c(byte p)
 {
     long v = p;
@@ -598,6 +593,10 @@ version (D_AVX2)
         assert(r[2] == -1);
     }
 }
+}
+
+/***********************************************/
+// https://github.com/dlang/dmd/issues/24309
 
 struct S_24309e { long f1 : 52; ushort f2 : 1; }
 
@@ -618,6 +617,11 @@ void test24309e()
     assert(t_24309e() == 0);
 }
 
+/***********************************************/
+// https://github.com/dlang/dmd/issues/24351
+
+static if (0)
+{
 double f_24351d(double x, double y) { return (x + 1.0) + y; }
 
 void test24351d()
@@ -693,10 +697,8 @@ void test24341()
 }
 
 /****************************************************/
-// https://github.com/dlang/dmd/issues/24341
+// https://github.com/dlang/dmd/issues/24331
 
-static if (0)
-{
 pragma(inline, true) long nz_long_24331b(long x) { return (x == 0) ? 1 : x; }
 ulong f0_24331b(long p8, uint p6, ushort p10)
 {
@@ -746,6 +748,11 @@ void test24331c()
     }
 }
 
+/****************************************************/
+// https://github.com/dlang/dmd/issues/24342
+
+static if (0)
+{
 struct S_24342a { double d; long x; }
 
 void test24342a()
@@ -818,8 +825,6 @@ void test24345()
 /****************************************************/
 // https://github.com/dlang/dmd/issues/24346
 
-static if (0)
-{
 pragma(inline, true) ulong z_24346(double x) { return 0; }
 
 real f_24346()
@@ -828,6 +833,14 @@ real f_24346()
     d *= z_24346(0);
     return d;
 }
+
+void test24346()
+{
+    f_24346();
+}
+
+/****************************************************/
+// https://github.com/dlang/dmd/issues/24347
 
 ulong toU_24347(real x) { return 0 ? cast(ulong)x : 0; }
 
@@ -838,20 +851,34 @@ real f_24347()
     return d0 - d1;
 }
 
+/****************************************************/
+// https://github.com/dlang/dmd/issues/24348
+
+static if (0)
+{
 version (D_SIMD)
 {
     float4 f_24348(float4 v) { return cast(float4)(cast(float4)(0 >= v) > v); }
 }
+
+/****************************************************/
+// https://github.com/dlang/dmd/issues/24349
 
 version (D_SIMD)
 {
     ushort8 f_24349(ushort8 p) { return 0 - (p * 1); }
 }
 
+/****************************************************/
+// https://github.com/dlang/dmd/issues/24350
+
 version (D_SIMD)
 {
     int4 f_24350(int4 v) { return 1 ^ (v <= v); }
 }
+
+/****************************************************/
+// https://github.com/dlang/dmd/issues/24351
 
 double f_24351a(double x) { return 0.0 - x; }
 
@@ -937,6 +964,10 @@ float f_24353(long p1)
         d0 /= (p1 * d0);
     return d0;
 }
+}
+
+/****************************************************/
+// https://github.com/dlang/dmd/issues/24354
 
 ulong f_24354(real p0)
 {
@@ -959,6 +990,11 @@ int test24354()
     return cast(int)f_24354(1.0L) - 1;
 }
 
+/****************************************************/
+// https://github.com/dlang/dmd/issues/24351
+
+static if (0)
+{
 uint f_24351j(long x)
 {
     float r = cast(float)x;
@@ -995,8 +1031,8 @@ void main()
     test24306();
     test24307();
     test24308();
-    //test24309a();
-    //test24309b();
+    test24309a();
+    test24309b();
     test24310();
     //test24311();
     test24312();
@@ -1017,28 +1053,29 @@ void main()
     //test24325b();
     //test24329();
     test24330();
-    //test24331a();
+    test24331a();
     test24332();
     test24333();
-    //test24309c();
+    test24309c();
     //test24325c();
     //version (D_SIMD) test24334();
     //version (D_AVX2) test24335a();
     //version (D_AVX2) test24335b();
-    //test24309e();
+    test24309e();
     //test24351d();
     //test24351e();
     test24339();
     //test24340();
     test24341();
-    //test24331b();
-    //test24331c();
+    test24331b();
+    test24331c();
     //test24342a();
     //test24342b();
     //version (D_AVX2) test24343a();
     //version (D_SIMD) test24343b();
     //version (D_AVX) test24343c();
     test24345();
+    test24346();
     //test24351a();
     //test24351g();
     //test24351b();

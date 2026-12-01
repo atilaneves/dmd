@@ -35,6 +35,10 @@ import dmd.typesem : size, makeImmutable, nextOf;
 final class CParser(AST) : Parser!AST
 {
     AST.Dsymbols* symbols;      // symbols declared in current scope
+    AST.Dsymbols* rootSymbols;  // symbols declared at file scope
+
+    Array!Token commentLibs;    // string tokens from #pragma comment(lib, "name"),
+                                // drained into rootSymbols once parsing finishes
 
     bool addFuncName;           /// add declaration of __func__ to function symbol table
     bool refFuncName;           // declaration of __FUNCTION__
@@ -120,12 +124,22 @@ final class CParser(AST) : Parser!AST
     {
         //printf("cparseTranslationUnit()\n");
         symbols = new AST.Dsymbols();
+        rootSymbols = symbols;
         typedefTab.push(null);  // C11 6.2.1-3 symbol table for "file scope"
         while (1)
         {
             if (token.value == TOK.endOfFile)
             {
+                assert(symbols is rootSymbols);
                 addDefines();   // convert #define's to Dsymbols
+                assert(symbols is rootSymbols);
+
+                foreach (ref tok; commentLibs[])
+                {
+                    auto args = new AST.Expressions(1);
+                    (*args)[0] = new AST.StringExp(tok.loc, tok.ustring[0 .. tok.len]);
+                    rootSymbols.push(new AST.PragmaDeclaration(tok.loc, Id.lib, args, null));
+                }
 
                 // wrap the symbols in `extern (C) { symbols }`
                 auto wrap = new AST.Dsymbols();
@@ -5337,6 +5351,8 @@ final class CParser(AST) : Parser!AST
         {
             if (n.ident == Id.pack)
                 return pragmaPack(loc, true);
+            if (n.ident == Id.comment)
+                return pragmaComment(loc);
             if (n.ident == Id.attribute)
                 return pragmaAttribute(loc);
             if (n.ident == Id.function_decl)
@@ -5547,6 +5563,66 @@ final class CParser(AST) : Parser!AST
         }
 
         error(loc, "unrecognized `#pragma pack(%s)`", n.toChars());
+        if (n.value != TOK.endOfLine)
+            skipToNextLine();
+    }
+
+    /*********
+     * # pragma comment(lib, "name")
+     * https://learn.microsoft.com/en-us/cpp/preprocessor/comment-c-cpp
+     * Only `lib` is recognized; its name is collected and turned into
+     * `pragma(lib, "name")` at file scope once parsing finishes, so it
+     * is honored no matter where in the file it appears.
+     * Scanner is on the `comment`
+     * Params:
+     *  loc = location to use for error messages
+     */
+    private void pragmaComment(Loc loc)
+    {
+        Token n;
+        scan(&n);
+        if (n.value != TOK.leftParenthesis)
+        {
+            if (n.value != TOK.endOfLine)
+                skipToNextLine();
+            return;
+        }
+        scan(&n);
+        if (n.value != TOK.identifier || n.ident != Id.lib)
+        {
+            if (n.value != TOK.endOfLine)
+                skipToNextLine();
+            return;
+        }
+        scan(&n);
+        if (n.value != TOK.comma)
+        {
+            error(loc, "`,` expected following `#pragma comment(lib`");
+            if (n.value != TOK.endOfLine)
+                skipToNextLine();
+            return;
+        }
+        scan(&n);
+        if (n.value != TOK.string_)
+        {
+            error(loc, "string literal expected for library name in `#pragma comment(lib, ...)`");
+            if (n.value != TOK.endOfLine)
+                skipToNextLine();
+            return;
+        }
+        Token libtok = n;
+        scan(&n);
+        if (n.value != TOK.rightParenthesis)
+        {
+            error(loc, "`)` expected to close `#pragma comment(lib, ...)`");
+            if (n.value != TOK.endOfLine)
+                skipToNextLine();
+            return;
+        }
+
+        commentLibs.push(libtok);
+
+        scan(&n);
         if (n.value != TOK.endOfLine)
             skipToNextLine();
     }
@@ -6026,11 +6102,16 @@ final class CParser(AST) : Parser!AST
                             break;
 
                         case TOK.identifier:
+                        case TOK.tilde:
+                        case TOK.not:
                         {
                             /* Look for:
                              *  #define ID identifier ( args )
+                             *  #define ID ~expression
+                             *  #define ID !expression
                              * where the macro body is exactly a function-like macro call
-                             * (no additional operators that could cause precedence issues).
+                             * or a unary `~`/`!` applied to one (no additional operators
+                             * that could cause precedence issues).
                              * Rewrite to a template function:
                              *  auto ID()() { return identifier(args); }
                              */
@@ -6041,10 +6122,12 @@ final class CParser(AST) : Parser!AST
                                 break;                          // abandon this #define
                             if (token.value != TOK.endOfFile)   // did not consume the entire line
                                 break;
-                            // Only allow bare function calls to avoid precedence issues.
-                            // E.g., `#define X FUNC(5)` is safe, but `#define X FUNC(5) + 1`
-                            // would have different semantics in D vs C when used as `X * 2`.
-                            if (!exp.isCallExp())
+                            // Only allow bare function calls or a top-level `~`/`!` to avoid
+                            // precedence issues. E.g., `#define X FUNC(5)` and
+                            // `#define X ~FUNC(5)` are safe (unary operators bind tighter
+                            // than any binary operator), but `#define X FUNC(5) + 1` would
+                            // have different semantics in D vs C when used as `X * 2`.
+                            if (!exp.isCallExp() && !exp.isComExp() && !exp.isNotExp())
                                 break;
                             addNullaryTemplate(exp, id);
                             ++p;
@@ -6137,18 +6220,58 @@ final class CParser(AST) : Parser!AST
                                 param.type = at;
                             }
 
-                            eLatch.sawErrors = false;
-                            auto exp = cparseExpression();
+                            AST.Expression exp;
 
-                            //printf("exp: %s tok: %s\n", exp.toErrMsg(), Token.toChars(token.value));
-                            //printf("parsed: '%.*s'\n", cast(int)(p - pstart), pstart);
-                            assert(symbols);
+                            /* Recognize `#define ID(c) c##LL` (also UL, ULL, L, i64, ui64),
+                             * e.g. SDL's `#define SDL_UINT64_C(c) c##ULL`. This isn't general
+                             * token pasting, just a numeric literal suffix fixing the type of
+                             * the argument, so turn it into a cast instead. Checked against
+                             * the raw buffer before any tokenizing of the body, because the
+                             * lexer treats a bare `#` as a possible nested directive and
+                             * swallows the rest of the line looking for one.
+                             */
+                            const(char)* ppeek = p;
+                            while (*ppeek == ' ' || *ppeek == '\t')
+                                ++ppeek;
+                            if (parameters.length == 1 && token.value == TOK.identifier &&
+                                token.ident == (*parameters)[0].ident && ppeek[0] == '#' && ppeek[1] == '#')
+                            {
+                                const(char)* q = ppeek + 2;
+                                while (*q == ' ' || *q == '\t')
+                                    ++q;
+                                const(char)* suffixStart = q;
+                                while ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') ||
+                                       (*q >= '0' && *q <= '9'))
+                                    ++q;
+                                auto suffix = suffixStart[0 .. q - suffixStart];
+                                while (*q == ' ' || *q == '\t')
+                                    ++q;
+                                if (*q == 0)   // nothing else follows in the macro body
+                                {
+                                    const uns = suffix.length && (suffix[0] == 'u' || suffix[0] == 'U');
+                                    auto core = uns ? suffix[1 .. $] : suffix;
+                                    if (core == "LL" || core == "L" || core == "i64")
+                                    {
+                                        auto ptype = uns ? AST.Type.tuns64 : AST.Type.tint64;
+                                        auto pexp = new AST.IdentifierExp(token.loc, token.ident);
+                                        exp = new AST.CastExp(token.loc, pexp, ptype);
+                                        p = q;
+                                    }
+                                }
+                            }
 
-                            if (eLatch.sawErrors)   // parsing errors
-                                break;              // abandon this #define
+                            if (!exp)
+                            {
+                                eLatch.sawErrors = false;
+                                exp = cparseExpression();
+                                assert(symbols);
 
-                            if (token.value != TOK.endOfFile)   // did not consume the entire line
-                                break;
+                                if (eLatch.sawErrors)   // parsing errors
+                                    break;              // abandon this #define
+
+                                if (token.value != TOK.endOfFile)   // did not consume the entire line
+                                    break;
+                            }
 
                             // Generate function
                             auto ret = new AST.ReturnStatement(exp.loc, exp);

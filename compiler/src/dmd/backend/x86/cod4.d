@@ -1121,10 +1121,12 @@ void cdaddass(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
             {
                 case OPminass:
                     cs.Irm ^= modregrm(0,6,0);      // SUB => SBB
+                    code_orflag(cdb.last(),CF.psw);
                     break;
 
                 case OPaddass:
                     cs.Irm |= modregrm(0,2,0);      // ADD => ADC
+                    code_orflag(cdb.last(),CF.psw);
                     break;
 
                 default:
@@ -2179,6 +2181,7 @@ void cddivass(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
             cdb.genc2(0x81,grex | modregrmx(3,4,rlo),(1<<pow2)-1);    // AND rlo,(1<<pow2)-1
             cdb.gen2(0x33,grex | modregxrmx(3,rlo,r1));               // XOR rlo,r1
             cdb.gen2(0x2B,grex | modregxrmx(3,rlo,r1));               // SUB rlo,r1
+            code_orflag(cdb.last(),CF.psw);
             cdb.gen2(0x1B,grex | modregxrmx(3,rhi,rhi));              // SBB rhi,rhi
         }
         else if (pow2 == 32)
@@ -2187,6 +2190,7 @@ void cddivass(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
             cdb.genc2(0xC1,grex | modregrmx(3,7,r1),REGSIZE * 8 - 1);   // SAR r1,31
             cdb.gen2(0x03,grex | modregxrmx(3,rlo,r1));                 // ADD rlo,r1
             cdb.gen2(0x2B,grex | modregxrmx(3,rlo,r1));                 // SUB rlo,r1
+            code_orflag(cdb.last(),CF.psw);
             cdb.gen2(0x1B,grex | modregxrmx(3,rhi,rhi));                // SBB rhi,rhi
         }
         else if (pow2 < 63)
@@ -2200,9 +2204,11 @@ void cddivass(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
             cdb.genc2(0x0FAC,grex | modregrm(3,r2,r1),64-pow2);         // SHRD r1,r2,64-pow2
             cdb.genc2(0xC1,grex | modregrmx(3,5,r2),64-pow2);           // SHR  r2,64-pow2
             cdb.gen2(0x03,grex | modregxrmx(3,rlo,r1));                 // ADD  rlo,r1
+            code_orflag(cdb.last(),CF.psw);
             cdb.gen2(0x13,grex | modregxrmx(3,rhi,r2));                 // ADC  rhi,r2
             cdb.genc2(0x81,grex | modregrmx(3,4,rhi),(1<<(pow2-32))-1); // AND  rhi,(1<<(pow2-32))-1
             cdb.gen2(0x2B,grex | modregxrmx(3,rlo,r1));                 // SUB  rlo,r1
+            code_orflag(cdb.last(),CF.psw);
             cdb.gen2(0x1B,grex | modregxrmx(3,rhi,r2));                 // SBB  rhi,r2
         }
         else
@@ -2212,6 +2218,7 @@ void cddivass(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
 
             cdb.genc1(LEA,grex | modregxrmx(2,r1,rhi), FL.const_, 0x8000_0000); // LEA r1,0x8000_0000[rhi]
             cdb.gen2(0x0B,grex | modregxrmx(3,r1,rlo));               // OR   r1,rlo
+            code_orflag(cdb.last(),CF.psw);
             cdb.gen2(0x0F94,modregrmx(3,0,r1));                       // SETZ r1
             cdb.genc2(0xC1,grex | modregrmx(3,4,r1),REGSIZE * 8 - 1); // SHL  r1,31
             cdb.gen2(0x2B,grex | modregxrmx(3,rhi,r1));               // SUB  rhi,r1
@@ -3649,7 +3656,7 @@ void cdshtlng(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
         }
         else
         {
-            pretregs &= ~mPSW;                 // flags are set by eval of e1
+            retregs &= ~mPSW;                 // flags are not set by eval of e1
             codelem(cg,cdb,e1,retregs,false);
             /* Determine if high 32 bits are already 0
              */
@@ -3723,10 +3730,9 @@ void cdshtlng(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
         else
         {
         L2:
-            retregs = pretregs;
-            if (op == OPs32_64)
-                retregs = mAX | (pretregs & mPSW);
-            pretregs &= ~mPSW;             // flags are already set
+            retregs = op == OPs32_64
+                    ? mAX
+                    : pretregs & ~mPSW; // flags to be set after the promotion
             CodeBuilder cdbx;
             cdbx.ctor();
             codelem(cg,cdbx,e1,retregs,false);
@@ -3776,10 +3782,7 @@ void cdshtlng(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
     else if (pretregs & mPSW || config.target_cpu < TARGET_80286)
     {
         // OPs16_32, OPs32_64
-        // CWD doesn't affect flags, so we can depend on the integer
-        // math to provide the flags.
-        retregs = mAX | mPSW;               // want integer result in AX
-        pretregs &= ~mPSW;                 // flags are already set
+        retregs = mAX;                     // want integer result in AX
         codelem(cg,cdb,e.E1,retregs,false);
         getregs(cdb,mDX);           // sign extend into DX
         cdb.gen1(0x99);                     // CWD/CDQ
@@ -3864,8 +3867,6 @@ void cdbyteint(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
     retregs = pretregs & BYTEREGS;
     if (retregs == 0)
         retregs = BYTEREGS;
-    retregs |= pretregs & mPSW;
-    pretregs &= ~mPSW;
 
     CodeBuilder cdb1;
     cdb1.ctor();
@@ -3904,6 +3905,7 @@ void cdbyteint(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
             if (config.flags4 & CFG4speed && op == OPu8_16)
             {   // AND reg,0xFF
                 cdb.genc2(0x81,modregrmx(3,4,reg),0xFF);
+                pretregs &= ~mPSW;
             }
             else
             {
