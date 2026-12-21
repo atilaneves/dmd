@@ -41,6 +41,7 @@
 #define __attribute __attribute__
 #define __alignof _Alignof
 #define __alignof__ _Alignof
+#define __builtin_alignof _Alignof
 #define __vector_size__ vector_size
 #define __typeof typeof
 #define __typeof__ typeof
@@ -170,9 +171,12 @@ typedef __importc_wchar __wchar_t;
 #define _CRT_SECURE_NO_WARNINGS 1
 #define __ptr32
 #define __ptr64
+#define __w64
+#define __noop(...) 0
 #define __unaligned
 #define _NO_CRT_STDIO_INLINE 1
 #define _stdcall __stdcall
+#define _cdecl __cdecl
 #define _declspec __declspec
 
 // disable the Microsoft Source Code Annotation macros in "sal.h"

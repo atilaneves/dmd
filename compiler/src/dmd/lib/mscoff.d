@@ -387,20 +387,24 @@ private:
     /************************************
      * Scan single object module for dictionary symbols.
      * Send those symbols to LibMSCoff::addSymbol().
+     * Returns: whether `om` defines any symbols
      */
-    void scanObjModule(MSCoffObjModule* om)
+    bool scanObjModule(MSCoffObjModule* om)
     {
         static if (LOG)
         {
             printf("LibMSCoff::scanObjModule(%s)\n", om.name.ptr);
         }
 
+        bool any = false;
         extern (D) void addSymbol(const(char)[] name, int pickAny) nothrow
         {
+            any = true;
             this.addSymbol(om, name, pickAny);
         }
 
         scanMSCoffObjModule(&addSymbol, om.base[0 .. om.length], om.name.ptr, filename, eSink);
+        return any;
     }
 
     /*****************************************************************************/
@@ -417,21 +421,35 @@ private:
      *      Longnames Member
      *      object modules...
      */
-    protected override void writeLibToBuffer(ref OutBuffer libbuf)
+    protected override bool writeLibToBuffer(ref OutBuffer libbuf)
     {
         static if (LOG)
         {
             printf("LibElf::WriteLibToBuffer()\n");
         }
         assert(MSCoffLibHeader.sizeof == 60);
+
         /************* Scan Object Modules for Symbols ******************/
-        for (size_t i = 0; i < objmodules.length; i++)
+        size_t nmodules = 0;
+        foreach (om; objmodules[])
         {
-            MSCoffObjModule* om = objmodules[i];
-            if (om.scan)
-            {
-                scanObjModule(om);
-            }
+            // a linker can never pull in a module without symbols
+            if (om.scan && !scanObjModule(om))
+                continue;
+            objmodules[nmodules++] = om;
+        }
+        objmodules.setDim(nmodules);
+
+        // Limited by COFF's Second Linker Member being a 16-bit index starting at 1
+        enum maxModules = 65_535;
+
+        if (objmodules.length > maxModules)
+        {
+            eSink.error(Loc.initial, "library `%.*s` would have %llu object modules, but the MS-COFF archive format supports at most %u",
+                filename.fTuple.expand, cast(ulong) objmodules.length, maxModules);
+            eSink.errorSupplemental(Loc.initial, "`-lib` puts each function and TypeInfo in its own object module");
+            eSink.errorSupplemental(Loc.initial, "compile with `-c` first and pass the resulting object files to `-lib`, or split the library");
+            return false;
         }
         /************* Determine longnames size ******************/
         /* The longnames section is where we store long file names.
@@ -612,6 +630,7 @@ private:
             printf("moffset = x%x, libbuf.length = x%x\n", cast(uint)moffset, cast(uint)libbuf.length);
         }
         assert(libbuf.length == moffset);
+        return true;
     }
 }
 

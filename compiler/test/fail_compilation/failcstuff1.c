@@ -44,6 +44,7 @@ fail_compilation/failcstuff1.c(460): Error: variable length arrays are not suppo
 fail_compilation/failcstuff1.c(460): Error: variable length array used outside of function prototype
 fail_compilation/failcstuff1.c(461): Error: array type has incomplete element type `int[0]`
 fail_compilation/failcstuff1.c(462): Error: `=`, `;` or `,` expected to end declaration instead of `const`
+fail_compilation/failcstuff1.c(481): Error: array type has incomplete element type `int[0][0]`
 fail_compilation/failcstuff1.c(502): Error: no type-specifier for parameter
 fail_compilation/failcstuff1.c(502): Error: found `0` when expecting `,`
 fail_compilation/failcstuff1.c(502): Error: expected identifier for declarator
@@ -66,6 +67,9 @@ fail_compilation/failcstuff1.c(664): Error: multiple storage classes in declarat
 fail_compilation/failcstuff1.c(666): Error: `inline` and `_Noreturn` function specifiers not allowed for `_Thread_local`
 fail_compilation/failcstuff1.c(667): Error: `inline` and `_Noreturn` function specifiers not allowed for `_Thread_local`
 fail_compilation/failcstuff1.c(700): Error: `auto` and `register` storage class not allowed for global
+fail_compilation/failcstuff1.c(750): Error: invalid UTF character \U7fffffff
+fail_compilation/failcstuff1.c(751): Error: invalid UTF character \U0000d800
+fail_compilation/failcstuff1.c(752): Error: escape value 0x10000 does not fit in 16 bits
 ---
 */
 
@@ -159,6 +163,11 @@ void test22103e()
     int array4[4] const;
 }
 
+// https://github.com/dlang/dmd/issues/21482
+#line 480
+typedef int Incomplete21482[];
+void test21482(Incomplete21482 p[]);
+
 // https://issues.dlang.org/show_bug.cgi?id=22102
 #line 500
 void test22102()
@@ -219,3 +228,10 @@ void testDeclSpec()
 /****************************************************/
 #line 700
 register char *stack_pointer;
+
+/****************************************************/
+// https://github.com/dlang/dmd/issues/24514
+#line 750
+unsigned b24514[] = U"\x7FFFFFFF";
+int c24514 = u'\xD800';
+unsigned short d24514[] = u"\x10000";

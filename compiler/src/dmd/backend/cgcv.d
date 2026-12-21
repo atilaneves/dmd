@@ -622,7 +622,6 @@ L1:
 
         case TYvoid:
         case TYnoreturn:
-        case TYchar:
         case TYschar:
         case TYuchar:
         case TYshort:
@@ -641,7 +640,6 @@ L1:
         case TYcdouble:
         case TYcreal:
         case TYbool:
-        case TYwchar_t:
         case TYdchar:
             assert(dt);
             typidx = dt;
@@ -907,11 +905,9 @@ private
 __gshared ubyte[TYMAX] dttab =
 [
     TYbool    : 0x80,
-    TYchar    : 0x80,
     TYschar   : 0x80,
     TYuchar   : 0x84,
     TYshort   : 0x81,
-    TYwchar_t : 0x85,
     TYushort  : 0x85,
 
     TYenum    : 0x81,
@@ -1011,11 +1007,9 @@ __gshared ubyte[TYMAX] dttab =
 __gshared ushort[TYMAX] dttab4 =
 [
     TYbool    : 0x30,
-    TYchar    : 0x70,
     TYschar   : 0x10,
     TYuchar   : 0x20,
     TYshort   : 0x11,
-    TYwchar_t : 0x71,
     TYushort  : 0x21,
 
     TYenum    : 0x72,

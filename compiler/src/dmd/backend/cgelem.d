@@ -29,7 +29,7 @@ import dmd.backend.cdef;
 import dmd.backend.x86.code_x86;
 import dmd.backend.oper;
 import dmd.backend.global : REGSIZE, error;
-import dmd.backend.debugprint : oper_str;
+import dmd.backend.debugprint : oper_str, tym_str;
 import dmd.backend.el : exp2_copytotemp;
 import dmd.backend.evalu8 : boolres, iffalse, iftrue;
 import dmd.backend.symbol : symbol_calloc, sytab, globsym;
@@ -152,7 +152,6 @@ int elemisone(elem* e)
     {
         switch (tybasic(e.Ety))
         {
-            case TYchar:
             case TYuchar:
             case TYschar:
             case TYshort:
@@ -175,7 +174,6 @@ int elemisone(elem* e)
             case TYrestrictPtr:
             case TYfgPtr:
             case TYbool:
-            case TYwchar_t:
             case TYdchar:
                 if (el_tolong(e) != 1)
                     goto nomatch;
@@ -215,7 +213,6 @@ int elemisnegone(elem* e)
     {
         switch (tybasic(e.Ety))
         {
-            case TYchar:
             case TYuchar:
             case TYschar:
             case TYshort:
@@ -238,7 +235,6 @@ int elemisnegone(elem* e)
             case TYrestrictPtr:
             case TYfgPtr:
             case TYbool:
-            case TYwchar_t:
             case TYdchar:
                 if (el_tolong(e) != -1)
                     goto nomatch;
@@ -622,7 +618,7 @@ private elem* elstrcpy(elem* e, Goal goal)
             /* Replace strcpy(e1,"string") with memcpy(e1,"string",sizeof("string")) */
             // As streq
             e.Eoper = OPstreq;
-            type* t = type_allocn(TYarray, tstypes[TYchar]);
+            type* t = type_allocn(TYarray, tstypes[TYuchar]);
             t.Tdim = strlen(e.E2.Vstring) + 1;
             e.ET = t;
             t.Tcount++;
@@ -807,7 +803,7 @@ private elem* elmemset(elem* e, Goal goal)
         switch (left)
         {
             case 0: assert(0);
-            case 1: tyv = TYchar;  left = 1; break;
+            case 1: tyv = TYuchar; left = 1; break;
             case 2:
             case 3: tyv = TYshort; left = 2; break;
             case 4:
@@ -874,7 +870,7 @@ private elem* elmemcpy(elem* e, Goal goal)
             {
                 // Convert OPmemcpy to OPstreq
                 e.Eoper = OPstreq;
-                type* t = type_allocn(TYarray, tstypes[TYchar]);
+                type* t = type_allocn(TYarray, tstypes[TYuchar]);
                 t.Tdim = sz;
                 e.ET = t;
                 t.Tcount++;
@@ -1110,7 +1106,7 @@ private elem* elmul(elem* e, Goal goal)
         if (OPTIMIZER)
         {
             elem* e1 = e.E1;
-            uint op1 = e1.Eoper;
+            OPER op1 = e1.Eoper;
 
             if (tyintegral(tym) &&              // skip floating types
                 OTbinary(op1) &&
@@ -1218,6 +1214,7 @@ private elem* elmin(elem* e, Goal goal)
 
         // Replace (0 - e2) with (-e2)
         if (cnst(e1) && !boolres(e1) &&
+            !tyfloating(e1.Ety) &&   // github.com/dlang/dmd/issues/24351 a
             !(tycomplex(tym) && !tycomplex(e1.Ety) && !tycomplex(e2.Ety)) &&
             !tyvector(e1.Ety)
            )
@@ -1305,7 +1302,8 @@ private elem* elmin(elem* e, Goal goal)
         /* Replace e1 - (v * c) with e1 + (v * -c)
          */
         if (e2.Eoper == OPmul &&
-            e2.E2.Eoper == OPconst)
+            e2.E2.Eoper == OPconst &&
+            !tyvector(e2.Ety))  // the negated vector constant won't be folded
         {
             e.Eoper = OPadd;
             e2.E2 = el_una(OPneg, e2.E2.Ety, e2.E2);
@@ -2434,7 +2432,7 @@ L2:
     elem* e2 = e.E2;
     elem** pe1 = &(e.E1);
     elem* e1 = *pe1;
-    int e1op = e1.Eoper;
+    OPER e1op = e1.Eoper;
 
   // c,e => e
     if (OTleaf(e1op) && !OTsideff(e1op) && !(e1.Ety & (mTYvolatile | mTYshared)))
@@ -3462,7 +3460,8 @@ private elem* elneg(elem* e, Goal goal)
     }
     /* Convert -(e1 + c) to (-e1 - c)
      */
-    else if (e.E1.Eoper == OPadd && e.E1.E2.Eoper == OPconst)
+    else if (e.E1.Eoper == OPadd && e.E1.E2.Eoper == OPconst &&
+             !tyfloating(e.E1.Ety)) // http://github.com/dlang/dmd/issues/24644
     {
         e.Eoper = OPmin;
         e.E2 = e.E1.E2;
@@ -3590,7 +3589,7 @@ elem* elstruct(elem* e, Goal goal)
     //if (targ2) { printf("targ2\n"); type_print(targ2); }
     switch (cast(int)sz)
     {
-        case 1:  tym = TYchar;   goto L1;
+        case 1:  tym = TYuchar;   goto L1;
         case 2:  tym = TYshort;  goto L1;
         case 4:  tym = TYlong;   goto L1;
         case 8:  if (_tysize[TYint] == 2)
@@ -3671,7 +3670,12 @@ elem* elstruct(elem* e, Goal goal)
                 {
                     if (tyfloating(tybasic(targ1.Tty)) &&
                         !cgstate.AArch64) // TODO AArch64
+                    {
+//                        if (sz == 16 && !config.fpxmmregs && config.inline8087)
+//if (sz == 16 && e.Eoper == OPstreq)
+//                            goto Ldefault; // https://github.com/dlang/dmd/issues/24342
                         tym = TYcdouble;
+                    }
                     else if (0 && cgstate.AArch64)
                         goto Ldefault;
                     else
@@ -3851,7 +3855,7 @@ static if (0)  // Doesn't work too well, removed
     if (OPTIMIZER)
     {
         elem* e2 = e.E2;
-        int op2 = e2.Eoper;
+        OPER op2 = e2.Eoper;
 
         // Replace (e1 = *p++) with (e1 = *p, p++, e1)
         elem* ei = e2;
@@ -3918,7 +3922,7 @@ static if (0)  // Doesn't work too well, removed
             // infinite loop. This optimization is preferable if e1 winds up a register
             // variable, the inverse in elcomma() is preferable if e1 winds up in memory.
             // Replace (e1 = (e1 op3 ea) op2 eb) with (e1 op3= ea),(e1 op2= eb)
-            int op3 = e2.E1.Eoper;
+            OPER op3 = e2.E1.Eoper;
             if (0 && OTop(op3) && el_match(e1,e2.E1.E1) && !el_depends(e1,e2.E2))
             {
                 e.Eoper = OPcomma;
@@ -4387,6 +4391,11 @@ private elem* elpost(elem* e, Goal goal)
     e = el_bin(OPmin,ty,e,el_long(ty,r));
     if (tyuns(e1.E1.Ety))             /* if uint bit field        */
         e = el_bin(OPand,ty,e,el_long(ty,m));
+    else if (w < tysize(ty) * 8)      // sign extend the w bits of the result
+    {
+        const s = tysize(ty) * 8 - w;
+        e = el_bin(OPashr,ty,el_bin(OPshl,ty,e,el_long(TYint,s)),el_long(TYint,s));
+    }
     return optelem(e, Goal.value);
 }
 
@@ -4567,7 +4576,8 @@ private elem* elcmp(elem* e, Goal goal)
 
         /* Convert (ulong > uint.max) to (msw(ulong) != 0)
          */
-        if (OPTIMIZER && I32 && e.Eoper == OPgt && sz == LLONGSIZE && e2.Vullong == 0xFFFFFFFF)
+        if (OPTIMIZER && I32 && e.Eoper == OPgt && sz == LLONGSIZE &&
+            e2.Vullong == 0xFFFFFFFF && tyuns(e1.Ety))
         {
             e.Eoper = OPne;
             e2.Ety = TYulong;
@@ -4592,6 +4602,7 @@ private elem* elcmp(elem* e, Goal goal)
         else if (!boolres(e2))
         {
             targ_int i;
+            ubyte op;
             switch (e.Eoper)
             {
                 case OPle:              // (u <= 0) becomes (u == 0)
@@ -4600,7 +4611,7 @@ private elem* elcmp(elem* e, Goal goal)
                     goto case OPeqeq;
 
                 case OPeqeq:
-                    e.Eoper = OPnot;
+                    op = OPnot;
                     goto L5;
 
                 case OPgt:              // (u > 0) becomes (u != 0)
@@ -4609,9 +4620,18 @@ private elem* elcmp(elem* e, Goal goal)
                     goto case OPne;
 
                 case OPne:
-                    e.Eoper = OPbool;
-                L5: el_free(e2);
+                    op = OPbool;
+                L5:
+                    e.Eoper = op;
+                    el_free(e2);
                     e.E2 = null;
+                    if (tysize(e.Ety) > 1 && tysize(e1.Ety) == 1)  // https://github.com/dlang/dmd/issues/24324
+                    {
+                        tym_t tye = e.Ety;
+                        e.Ety = TYuchar;
+                        e = el_una(OPu8_16,tye,e);
+                        break;
+                    }
                     e = optelem(e, Goal.value);
                     break;
 
@@ -5261,8 +5281,7 @@ private elem* elu64_d(elem* e, Goal goal)
         *pu = optelem(*pu, Goal.value);
         ty = TYfloat;
     }
-
-    if (!pu || (*pu).Eoper == OPconst)
+    else
         return evalu8(e, goal);
 
     if (config.target_cpu == TARGET_AArch64)
@@ -5304,6 +5323,14 @@ private elem* elu64_d(elem* e, Goal goal)
     }
     if (config.inline8087)
     {
+        if (ty == TYreal && u.Eoper == OPconst)
+        {
+            // x87 real can represent every ulong exactly.
+            e = el_selecte1(el_selecte1(e));
+            e.Vreal = e.Vullong;
+            return e;
+        }
+
         /* Rewrite for x87 as:
          *  u < 0 ? OPs64_d(u) : OPs64_d(u) + 0x1p+64
          */
@@ -6103,6 +6130,7 @@ beg:
                     e2.Eoper == OPconst &&
                     e1.E2.Eoper == OPconst &&
                     e1.E1.Eoper != OPconst &&
+                    !tyvector(e2.Ety) &&       // vector constants aren't folded
                     tysize(e2.Ety) == tysize(e1.E2.Ety))
                 {
                     e.E1 = e1.E1;
@@ -6152,13 +6180,13 @@ beg:
               if (
                 MARS ? (
                 cost(e2) > cost(e1) &&
-                !(tyvector(e1.Ety) && op == OPgt)
+                !(tyvector(e1.Ety) && swaprel(op) != op) // vector compares support only some directions
                 /* Swap only if order of evaluation can be proved
                  * to not matter, as we must evaluate Left-to-Right
                  */
                 && e1.canHappenAfter(e2)
                  )
-                 : cost(e2) > cost(e1) && !(tyvector(e1.Ety) && op == OPgt)
+                 : cost(e2) > cost(e1) && !(tyvector(e1.Ety) && swaprel(op) != op)
                  )
               {
                     e.E1 = e2;
@@ -6214,8 +6242,8 @@ beg:
                     if (tyfloating(e1.Ety) && !(config.flags4 & CFG4fastfloat))
                     { }
                     // Don't do it if we're assembling a complex value
-                    else if ((tytab[e.E1.Ety & 0xFF] ^
-                         tytab[e.E2.Ety & 0xFF]) == (TYFLreal | TYFLimaginary))
+                    else if (tyRealOrImaginary(e.E1.Ety) ^
+                             tyRealOrImaginary(e.E2.Ety))
                     { }
                     else
                         return optelem(el_selecte1(e),goal);
@@ -6283,7 +6311,13 @@ beg:
         if (e1.Eoper == OPconst)
         {
             if (!(op == OPnp_fp && el_tolong(e1) != 0))
-                return evalu8(e, Goal.value);
+            {
+                e = evalu8(e, Goal.value);
+
+                // Inexact conversions still need the rewrite in elu64_d.
+                if (e.Eoper != OPu64_d)
+                    return e;
+            }
         }
   }
 

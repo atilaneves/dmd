@@ -27,7 +27,7 @@ import dmd.dclass;
 import dmd.declaration;
 import dmd.dstruct;
 import dmd.dsymbol;
-import dmd.dsymbolsem : ctfeSemantic, isOverlappedWith, toAlias;
+import dmd.dsymbolsem : ctfeSemantic, findFunc, isOverlappedWith, toAlias;
 import dmd.dtemplate;
 import dmd.errorsink;
 import dmd.expression;
@@ -49,7 +49,6 @@ import dmd.root.region;
 import dmd.rootobject;
 import dmd.root.utf;
 import dmd.statement;
-import dmd.semantic2 : findFunc;
 import dmd.tokens;
 import dmd.typesem;
 import dmd.utils : arrayCastBigEndian;
@@ -181,6 +180,13 @@ public Expression ctfeInterpretForPragmaMsg(Expression e)
     }
     return e;
 }
+
+/*************************************
+ * Hook to test another CTFE engine.
+ * It gets the function and its arguments, and returns the result of the call.
+ * If it returns null, the interpreter runs the call as usual.
+ */
+public __gshared Expression delegate(FuncDeclaration fd, Expressions* arguments) ctfeEngine;
 
 public Expression getValue(VarDeclaration vd)
 {
@@ -562,7 +568,7 @@ private Expression interpretFunction(UnionExp* pue, FuncDeclaration fd, InterSta
             /* Struct literals are passed by value, but we don't need to
              * copy them if they are passed as const
              */
-            if ((earg.op == EXP.structLiteral || ta.ty == Tsarray) && !(fparam.storageClass & (STC.const_ | STC.immutable_)))
+            if ((earg.op == EXP.structLiteral || ta.ty == Tsarray || ta.ty == Tvector) && !(fparam.storageClass & (STC.const_ | STC.immutable_)))
                 earg = copyLiteral(earg).copy();
         }
         if (auto tee = earg.isThrownExceptionExp())
@@ -574,6 +580,10 @@ private Expression interpretFunction(UnionExp* pue, FuncDeclaration fd, InterSta
         }
         eargs[i] = earg;
     }
+
+    if (ctfeEngine && !istate && !thisarg)
+        if (auto result = ctfeEngine(fd, &eargs))
+            return result;
 
     // Now that we've evaluated all the arguments, we can start the frame
     // (this is the moment when the 'call' actually takes place).
@@ -1544,7 +1554,7 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         }
 
         TypeFunction tf = cast(TypeFunction)istate.fd.type;
-        if (ex && !tf.isRef && (ex.type.toBasetype().ty == Tstruct || ex.type.toBasetype().ty == Tsarray))
+        if (ex && !tf.isRef && (ex.type.toBasetype().ty == Tstruct || ex.type.toBasetype().ty == Tsarray || ex.type.toBasetype().ty == Tvector))
             ex = copyLiteral(ex).copy();
 
         Statement target = istate.gotoTarget;
@@ -1900,14 +1910,15 @@ public:
             result = e;
             return;
         }
-        if (e.type.ty != Tpointer)
+        auto tp = e.type.toBasetype().isTypePointer();
+        if (!tp)
         {
             // Probably impossible
             eSink.error(e.loc, "cannot interpret `%s` at compile time", e.toErrMsg());
             result = CTFEExp.cantexp;
             return;
         }
-        Type pointee = (cast(TypePointer)e.type).next;
+        Type pointee = tp.next;
         if (e.var.isThreadlocal())
         {
             eSink.error(e.loc, "cannot take address of thread-local variable %s at compile time", e.var.toErrMsg());
@@ -2345,7 +2356,7 @@ public:
             return;
         }
 
-        if ((e.var.storage_class & (STC.ref_ | STC.out_)) == 0 && e.type.baseElemOf().ty != Tstruct)
+        if (result.type !is e.type && (e.var.storage_class & (STC.ref_ | STC.out_)) == 0 && e.type.baseElemOf().ty != Tstruct)
         {
             /* Ultimately, STC.ref_|STC.out_ check should be enough to see the
              * necessity of type repainting. But currently front-end paints
@@ -2581,7 +2592,7 @@ public:
 
         Type tb = e.type.toBasetype();
         Type tn = tb.nextOf().toBasetype();
-        bool wantCopy = (tn.ty == Tsarray || tn.ty == Tstruct);
+        bool wantCopy = (tn.ty == Tsarray || tn.ty == Tstruct || tn.ty == Tvector);
 
         auto basis = interpretRegion(e.basis, istate);
         if (exceptionOrCant(basis))
@@ -2653,6 +2664,95 @@ public:
         }
     }
 
+    /* Returns: for each key, whether a later key compares equal to it,
+     * or null if there are no duplicates.
+     */
+    extern (D) private static bool[] findOverriddenKeys(Loc loc, Expressions* keys)
+    {
+        import dmd.root.hash : calcHash;
+
+        const n = keys.length;
+        if (n < 2)
+            return null;
+
+        bool[] overridden;
+        void mark(size_t i)
+        {
+            if (!overridden)
+                overridden = new bool[n];
+            overridden[i] = true;
+        }
+
+        // String and integer keys can be hashed instead of compared pairwise.
+        auto se0 = (*keys)[0].isStringExp();
+        bool hashable = true;
+        foreach (ekey; *keys)
+        {
+            auto se = ekey.isStringExp();
+            if (se0 ? !se || se.sz != se0.sz : !ekey.isIntegerExp())
+            {
+                hashable = false;
+                break;
+            }
+        }
+
+        if (!hashable)
+        {
+            foreach (i; 0 .. n - 1)
+            {
+                foreach (j; i + 1 .. n)
+                {
+                    if (ctfeEqual(loc, EXP.equal, (*keys)[i], (*keys)[j]))
+                    {
+                        mark(i);
+                        break;
+                    }
+                }
+            }
+            return overridden;
+        }
+
+        size_t hashOf(Expression e)
+        {
+            if (se0)
+                return calcHash(e.isStringExp().peekData());
+            const v = e.toInteger();
+            return calcHash((cast(const(ubyte)*) &v)[0 .. v.sizeof]);
+        }
+
+        bool equals(Expression e1, Expression e2)
+        {
+            return se0 ? e1.isStringExp().peekData() == e2.isStringExp().peekData()
+                       : e1.toInteger() == e2.toInteger();
+        }
+
+        // Open addressing set of key indices + 1, at most half full.
+        size_t size = 4;
+        while (size < 2 * n)
+            size *= 2;
+        auto table = cast(size_t*) Mem.xcalloc_noscan(size, size_t.sizeof);
+        scope (exit) Mem.xfree(table);
+
+        foreach_reverse (i, ekey; *keys)
+        {
+            for (size_t h = hashOf(ekey) & (size - 1);; h = (h + 1) & (size - 1))
+            {
+                if (!table[h])
+                {
+                    table[h] = i + 1;
+                    break;
+                }
+                if (equals((*keys)[table[h] - 1], ekey))
+                {
+                    mark(i);
+                    break;
+                }
+            }
+        }
+
+        return overridden;
+    }
+
     override void visit(AssocArrayLiteralExp e)
     {
         debug (LOG)
@@ -2700,26 +2800,23 @@ public:
             return;
         }
 
-        /* Remove duplicate keys
+        /* Remove duplicate keys, the last one wins
          */
-        for (size_t i = 1; i < keysx.length; i++)
+        if (auto overridden = findOverriddenKeys(e.loc, keysx))
         {
-            auto ekey = (*keysx)[i - 1];
-            for (size_t j = i; j < keysx.length; j++)
+            auto newKeys = new Expressions();
+            auto newValues = new Expressions();
+            newKeys.reserve(keysx.length);
+            newValues.reserve(keysx.length);
+            foreach (i, ekey; *keysx)
             {
-                auto ekey2 = (*keysx)[j];
-                if (!ctfeEqual(e.loc, EXP.equal, ekey, ekey2))
+                if (overridden[i])
                     continue;
-
-                // Remove ekey
-                keysx = copyArrayOnWrite(keysx, e.keys);
-                valuesx = copyArrayOnWrite(valuesx, e.values);
-                keysx.remove(i - 1);
-                valuesx.remove(i - 1);
-
-                i -= 1; // redo the i'th iteration
-                break;
+                newKeys.push(ekey);
+                newValues.push((*valuesx)[i]);
             }
+            keysx = newKeys;
+            valuesx = newValues;
         }
 
         if (keysx !is e.keys ||
@@ -3199,6 +3296,12 @@ public:
         if (!evalOperand(&ue2, e.e2, e2))
             return;
 
+        // Evaluate vectors as their underlying arrays
+        if (auto ve = e1.isVectorExp())
+            e1 = interpretVectorToArray(&ue1, ve);
+        if (auto ve = e2.isVectorExp())
+            e2 = interpretVectorToArray(&ue2, ve);
+
         if (e.op == EXP.rightShift || e.op == EXP.leftShift || e.op == EXP.unsignedRightShift)
         {
             const sinteger_t i2 = e2.toInteger();
@@ -3270,10 +3373,22 @@ public:
             return (*fp)(loc, type, e1, e2);
         }
 
-        *pue = evaluate(e.loc, e.type, e1, e2);
+        auto tvec = e.type.toBasetype().isTypeVector();
+        *pue = evaluate(e.loc, tvec ? tvec.basetype : e.type, e1, e2);
         result = (*pue).exp();
         if (CTFEExp.isCantExp(result))
             eSink.error(e.loc, "`%s` cannot be interpreted at compile time", e.toErrMsg());
+        else if (tvec)
+        {
+            auto array = pue.copy().isArrayLiteralExp();
+            array.ownedByCtfe = OwnedBy.ctfe;
+            emplaceExp!(VectorExp)(pue, e.loc, array, tvec);
+            auto ve = pue.exp().isVectorExp();
+            ve.type = e.type;
+            ve.dim = cast(uint) array.length;
+            ve.ownedByCtfe = OwnedBy.ctfe;
+            result = ve;
+        }
     }
 
     extern (D) private void interpretCompareCommon(BinExp e, fp2_t fp)
@@ -3652,7 +3767,10 @@ public:
                     }
                 }
                 oldval = resolveSlice(oldval);
-                if (e.e1.op == EXP.cast_)
+                const isShiftAssign = e.op == EXP.leftShiftAssign
+                    || e.op == EXP.rightShiftAssign
+                    || e.op == EXP.unsignedRightShiftAssign;
+                if (e.e1.op == EXP.cast_ && !isShiftAssign)
                 {
                     oldval = ctfeCast(pue, e.loc, e.e1.type, e.e1.type, oldval);
                     if (oldval == pue.exp())
@@ -3676,7 +3794,7 @@ public:
                     }
                 }
 
-                newval = (*fp)(e.loc, e.e1.type, oldval, newval).copy();
+                newval = (*fp)(e.loc, isShiftAssign ? e.type : e.e1.type, oldval, newval).copy();
             }
             else if (e.e2.type.isIntegral() &&
                      (e.op == EXP.addAssign ||
@@ -4027,7 +4145,7 @@ public:
             // Static arrays are value types: assigning one must deep-copy the
             // payload, otherwise both variables alias the same literal and
             // mutating one is visible through the other.
-            if (wantCopy || t1b.ty == Tsarray)
+            if (wantCopy || t1b.ty == Tsarray || t1b.ty == Tvector)
                 newval = copyLiteral(newval).copy();
 
             if (t1b.ty == Tsarray && e.op == EXP.construct && e.e2.isLvalue())
@@ -4308,7 +4426,7 @@ public:
                 foreach (j, newelem; *newelems)
                 {
                     newelem = paintTypeOntoLiteral(elemtype, newelem);
-                    if (elemtype.toBasetype().ty == Tsarray)
+                    if (elemtype.toBasetype().ty == Tsarray || elemtype.toBasetype().ty == Tvector)
                         newelem = copyLiteral(newelem).copy();
                     if (needsPostblit)
                     {
@@ -4354,7 +4472,7 @@ public:
                         }
                         else if (refCopy)
                         {
-                            (*w)[k] = newval;
+                            (*w)[k] = newval.op == EXP.vector ? copyLiteral(newval).copy() : newval;
                         }
                         else if (!needsPostblit && !needsDtor)
                         {
@@ -4829,9 +4947,6 @@ public:
         {
             fd = ve.var.isFuncDeclaration();
             assert(fd);
-
-            // If `_d_HookTraceImpl` is found, resolve the underlying hook and replace `e` and `fd` with it.
-            removeHookTraceImpl(e, fd);
 
             if (fd.ident == Id.__ArrayPostblit || fd.ident == Id.__ArrayDtor)
             {
@@ -6385,34 +6500,6 @@ void interpretThrow(ref Expression result, Expression exp, Loc loc, InterState* 
     }
 }
 
-/*********************************************
- * Checks if the given expresion is a call to the runtime hook `id`.
- *
- * Params:
- *    e = the expression to check
- *    id = the identifier of the runtime hook
- * Returns:
- *    `e` cast to `CallExp` if it's the hook, `null` otherwise
- */
-public CallExp isRuntimeHook(Expression e, Identifier id)
-{
-    if (auto ce = e.isCallExp())
-    {
-        if (auto ve = ce.e1.isVarExp())
-        {
-            if (auto fd = ve.var.isFuncDeclaration())
-            {
-                // If `_d_HookTraceImpl` is found, resolve the underlying hook
-                // and replace `e` and `fd` with it.
-                removeHookTraceImpl(ce, fd);
-                return fd.ident == id ? ce : null;
-            }
-        }
-    }
-
-    return null;
-}
-
 /********************************************
  * Interpret the expression.
  * Params:
@@ -6726,6 +6813,8 @@ private Expression scrubReturnValue(Loc loc, Expression e)
     else if (auto ale = e.isArrayLiteralExp())
     {
         ale.ownedByCtfe = OwnedBy.code;
+        if (ale.basis)
+            ale.basis = scrubReturnValue(loc, ale.basis);
         if (auto ex = scrubArray(ale.elements))
             return ex;
     }
@@ -7765,41 +7854,4 @@ private void setValue(VarDeclaration vd, Expression newval)
     }
     assert((vd.storage_class & (STC.out_ | STC.ref_)) ? isCtfeReferenceValid(newval) : isCtfeValueValid(newval));
     ctfeGlobals.stack.setValue(vd, newval);
-}
-
-/**
- * Removes `_d_HookTraceImpl` if found from `ce` and `fd`.
- * This is needed for the CTFE interception code to be able to find hooks that are called though the hook's `*Trace`
- * wrapper.
- *
- * This is done by replacing `_d_HookTraceImpl!(T, Hook, errMsg)(..., parameters)` with `Hook(parameters)`.
- * Parameters:
- *  ce = The CallExp that possible will be be replaced
- *  fd = Fully resolve function declaration that `ce` would call
- */
-private void removeHookTraceImpl(ref CallExp ce, ref FuncDeclaration fd)
-{
-    if (fd.ident != Id._d_HookTraceImpl)
-        return;
-
-    auto oldCE = ce;
-
-    // Get the Hook from the second template parameter
-    TemplateInstance templateInstance = fd.parent.isTemplateInstance;
-    RootObject hook = (*templateInstance.tiargs)[1];
-    assert(hook.isDsymbol(), "Expected _d_HookTraceImpl's second template parameter to be an alias to the hook!");
-    fd = (cast(Dsymbol)hook).isFuncDeclaration;
-
-    // Remove the last three trace parameters
-    auto arguments = new Expressions();
-    arguments.reserve(ce.arguments.length - 3);
-    arguments.pushSlice((*ce.arguments)[0 .. $ - 3]);
-
-    ce = ctfeEmplaceExp!CallExp(ce.loc, ctfeEmplaceExp!VarExp(ce.loc, fd, false), arguments);
-
-    if (global.params.v.verbose)
-    {
-        auto eSink = global.errorSink;
-        eSink.message(Loc.initial, "strip     %s =>\n          %s", oldCE.toChars(), ce.toChars());
-    }
 }

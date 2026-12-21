@@ -310,20 +310,24 @@ private:
     /************************************
      * Scan single object module for dictionary symbols.
      * Send those symbols to LibMach::addSymbol().
+     * Returns: whether `om` defines any symbols
      */
-    void scanObjModule(MachObjModule* om)
+    bool scanObjModule(MachObjModule* om)
     {
         static if (LOG)
         {
             printf("LibMach::scanObjModule(%s)\n", om.name.ptr);
         }
 
+        bool any = false;
         extern (D) void addSymbol(const(char)[] name, int pickAny) nothrow
         {
+            any = true;
             this.addSymbol(om, name, pickAny);
         }
 
         scanMachObjModule(&addSymbol, om.base[0 .. om.length], om.name.ptr, filename, eSink);
+        return any;
     }
 
     /*****************************************************************************/
@@ -336,7 +340,7 @@ private:
      *      dictionary
      *      object modules...
      */
-    protected override void writeLibToBuffer(ref OutBuffer libbuf)
+    protected override bool writeLibToBuffer(ref OutBuffer libbuf)
     {
         static if (LOG)
         {
@@ -344,14 +348,15 @@ private:
         }
         __gshared char* pad = [0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A];
         /************* Scan Object Modules for Symbols ******************/
-        for (size_t i = 0; i < objmodules.length; i++)
+        size_t nmodules = 0;
+        foreach (om; objmodules[])
         {
-            MachObjModule* om = objmodules[i];
-            if (om.scan)
-            {
-                scanObjModule(om);
-            }
+            // a linker can never pull in a module without symbols
+            if (om.scan && !scanObjModule(om))
+                continue;
+            objmodules[nmodules++] = om;
         }
+        objmodules.setDim(nmodules);
         /************* Determine module offsets ******************/
         uint moffset = 8 + MachLibHeader.sizeof + 4 + 4;
         for (size_t i = 0; i < objsymbols.length; i++)
@@ -483,6 +488,7 @@ private:
             printf("moffset = x%x, libbuf.length = x%x\n", moffset, libbuf.length);
         }
         assert(libbuf.length == moffset);
+        return true;
     }
 }
 

@@ -16,8 +16,6 @@ int test24303(void)
 
 /***************************************************/
 
-#if 0
-
 struct S_24322 { unsigned f : 6; unsigned g : 10; } arr_24322[4];
 
 void t_24322(struct S_24322 *p, int i) { p[i].f |= -1; }
@@ -40,8 +38,6 @@ int test24324(void)
     assert(f_24324(0) == 0);
     return 0;
 }
-
-#endif
 
 /***************************************************/
 // https://github.com/dlang/dmd/issues/24326
@@ -84,7 +80,6 @@ int test24337(void)
 /***************************************************/
 // https://github.com/dlang/dmd/issues/24344
 
-#if 0
 struct S_24344 { short a : 1; unsigned char b : 8; short c : 14; } s_24344;
 
 int test24344(void)
@@ -105,22 +100,21 @@ int test24352(void)
 {
     s_24352.a = 3;
     assert(inc_24352() == 3);
+    assert(s_24352.a == -4);
     return 0;
 }
-
-#endif
 
 /***************************************************/
 
 int main(void)
 {
     test24303();
-  //test24322();
-  //test24324();
+    test24322();
+    test24324();
     test24326();
     test24336();
     test24337();
-  //test24344();
-  //test24352();
+    test24344();
+    test24352();
     return 0;
 }

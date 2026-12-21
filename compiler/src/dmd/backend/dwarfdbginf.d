@@ -2669,11 +2669,6 @@ static if (1)
             case TYbool:
                 ate = DW_ATE_boolean;
                 goto Lsignedstr;
-            case TYchar:
-                ate = (config.flags & CFGuchar)
-                    ? DW_ATE_unsigned_char
-                    : DW_ATE_signed_char;
-                goto Lsignedstr;
             case TYschar:
                 ate = DW_ATE_signed_char;
                 goto Lsignedstr;
@@ -2915,19 +2910,6 @@ static if (1)
                 debug_info.buf.writeByte(0);              // no more children
                 break;
             }
-
-            case TYwchar_t:
-            {
-                uint code3 = DWARFAbbrev.write!(abbrevTypeBasic);
-                idx = cast(uint)debug_info.buf.length();
-
-                debug_info.buf.writeuLEB128(code3);       // abbreviation code
-                debug_info.buf.writeStringz(tystring[ty]); // DW_AT_name
-                debug_info.buf.writeByte(tysize(TYint));  // DW_AT_byte_size
-                debug_info.buf.writeByte(DW_ATE_signed);  // DW_AT_encoding
-                break;
-            }
-
 
             case TYstruct:
             {

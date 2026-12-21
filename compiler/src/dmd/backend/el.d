@@ -152,7 +152,7 @@ struct elem
             ubyte Ejty;        // original Mars type
         }
 
-        // CODGEN
+        // CODEGEN
         struct
         {
             // Ety2: Must be in same position as Ety!
@@ -1884,7 +1884,6 @@ L1:
                 switch (tybasic(tym))
                 {
                     case TYshort:
-                    case TYwchar_t:
                     case TYushort:
                     case_short:
                         if (n1.Vshort != n2.Vshort)
@@ -1939,7 +1938,6 @@ L1:
                         }
 
                     case TYbool:
-                    case TYchar:
                     case TYuchar:
                     case TYschar:
                         if (n1.Vschar != n2.Vschar)
@@ -2119,18 +2117,12 @@ targ_llong el_tolong(elem* e)
     targ_llong result;
     switch (ty)
     {
-        case TYchar:
-            if (config.flags & CFGuchar)
-                goto Uchar;
-            goto case TYschar;
-
         case TYschar:
             result = e.Vschar;
             break;
 
         case TYuchar:
         case TYbool:
-        Uchar:
             result = e.Vuchar;
             break;
 
@@ -2140,7 +2132,6 @@ targ_llong el_tolong(elem* e)
             break;
 
         case TYushort:
-        case TYwchar_t:
         Ushort:
             result = e.Vushort;
             break;
@@ -2398,7 +2389,6 @@ void elem_print_const(const elem* e)
     tym_t tym = tybasic(typemask(e));
     switch (tym)
     {   case TYbool:
-        case TYchar:
         case TYschar:
         case TYuchar:
             printf("%d ",e.Vuchar);
@@ -2430,7 +2420,6 @@ void elem_print_const(const elem* e)
             goto case TYshort;
 
         case TYshort:
-        case TYwchar_t:
         case TYushort:
         L3:
             printf("%d ",e.Vint);

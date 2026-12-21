@@ -28,7 +28,6 @@ import dmd.chkformat;
 import dmd.clone;
 import dmd.cond;
 import dmd.ctorflow;
-import dmd.ctfeexpr : isCtfeReferenceValid;
 import dmd.dscope;
 import dmd.dsymbol;
 import dmd.dsymbolsem;
@@ -59,6 +58,7 @@ import dmd.imphint;
 import dmd.importc;
 import dmd.init;
 import dmd.initsem;
+import dmd.inline : inlineCopy;
 import dmd.intrange;
 import dmd.location;
 import dmd.mangle;
@@ -516,9 +516,26 @@ Optional!bool toBool(Expression _this)
 
     static Optional!bool addrToBool(AddrExp _this)
     {
-        if (isCtfeReferenceValid(_this.e1))
+        // The address of a variable, of a literal or of a part of a literal is not null
+        Expression e = _this.e1;
+        if (e.op == EXP.variable || e.op == EXP.this_)
             return typeof(return)(true);
-        return typeof(return)();
+
+        if (auto ie = e.isIndexExp())
+            e = ie.e1;
+        else if (auto dve = e.isDotVarExp())
+            e = dve.e1;
+        else if (auto se = e.isSliceExp())
+            e = se.e1;
+
+        switch (e.op)
+        {
+            case EXP.int64, EXP.float64, EXP.string_, EXP.arrayLiteral, EXP.assocArrayLiteral,
+                 EXP.structLiteral, EXP.classReference:
+                return typeof(return)(true);
+            default:
+                return typeof(return)();
+        }
     }
 
     switch(_this.op)
@@ -1201,9 +1218,7 @@ bool expressionsToString(ref OutBuffer buf, Scope* sc, Expressions* exps,
         }
         if (!ex)
             continue;
-        auto sc2 = sc.startCTFE();
-        sc2.tinst = null;
-        sc2.minst = null;       // prevents emission of any instantiated templates to object file
+        auto sc2 = sc.startCTFE().makeSpeculative();
         auto e2 = ex.expressionSemantic(sc2);
         auto e3 = resolveProperties(sc2, e2);
         sc2.endCTFE();
@@ -3630,7 +3645,7 @@ private bool checkNogc(FuncDeclaration f, ref Loc loc, Scope* sc)
 
     // Lowered non-@nogc'd hooks will print their own error message inside of nogc.d (NOGCVisitor.visit(CallExp e)),
     // so don't print anything to avoid double error messages.
-    if (!(f.ident == Id._d_HookTraceImpl || f.ident == Id._d_arraysetlengthT
+    if (!(f.ident == Id._d_arraysetlengthT
         || f.ident == Id._d_arrayappendT || f.ident == Id._d_arrayappendcTX
         || f.ident == Id._d_arraycatnTX || f.ident == Id._d_newclassT
         || f.ident == Id._d_assocarrayliteralTX || f.ident == Id._d_arrayliteralTX
@@ -4414,11 +4429,15 @@ private bool functionParameters(Loc loc, Scope* sc,
                     goto L2;
                 return errorArgs();
             }
-            arg = p.defaultArg.syntaxCopy();
+            if (!p.defaultArg.type)
+            {
+                eSink.error(loc, "recursive evaluation of default argument `%s`", p.defaultArg.toErrMsg());
+                return true;
+            }
             {
                 Scope* sc2 = sc.push();
                 sc2.callLoc = loc;
-                arg = arg.expressionSemantic(sc2);
+                arg = inlineCopy(p.defaultArg, sc2);
                 sc2.pop();
             }
             arg.loc = loc; // update loc for debug info
@@ -5415,7 +5434,9 @@ Expression lowerArrayLiteral(ArrayLiteralExp ale, Scope* sc)
 
     auto arguments = new Expressions(new IntegerExp(dim));
     lowering = new CallExp(ale.loc, lowering, arguments);
+    sc = sc.push().makeSpeculative();
     ale.lowering = lowering.expressionSemantic(sc);
+    sc.pop();
 
     return ale.lowering;
 }
@@ -5448,68 +5469,6 @@ Dsymbol getDsymbol(RootObject oarg)
     if (auto ta = isType(oarg))
         return ta.toDsymbol(null);
     return isDsymbol(oarg); // if already a symbol
-}
-
-/**************************************
- * IsExpression can evaluate the specified type speculatively, and even if
- * it instantiates any symbols, they are normally unnecessary for the
- * final executable.
- * However, if those symbols leak to the actual code, compiler should remark
- * them as non-speculative to generate their code and link to the final executable.
- */
-private void unSpeculative(Scope* sc, RootObject o)
-{
-    if (!o)
-        return;
-
-    if (Tuple tup = isTuple(o))
-    {
-        foreach (obj; tup.objects)
-        {
-            unSpeculative(sc, obj);
-        }
-        return;
-    }
-
-    Dsymbol s = getDsymbol(o);
-    if (!s)
-        return;
-
-    if (Declaration d = s.isDeclaration())
-    {
-        if (VarDeclaration vd = d.isVarDeclaration())
-            o = vd.type;
-        else if (AliasDeclaration ad = d.isAliasDeclaration())
-        {
-            o = dmd.dsymbolsem.getType(ad);
-            if (!o)
-                o = ad.toAlias();
-        }
-        else
-            o = d.toAlias();
-
-        s = getDsymbol(o);
-        if (!s)
-            return;
-    }
-
-    if (TemplateInstance ti = s.isTemplateInstance())
-    {
-        // If the instance is already non-speculative,
-        // or it is leaked to the speculative scope.
-        if (ti.minst !is null || sc.minst is null)
-            return;
-
-        // Remark as non-speculative instance.
-        ti.minst = sc.minst;
-        if (!ti.tinst)
-            ti.tinst = sc.tinst;
-
-        unSpeculative(sc, ti.tempdecl);
-    }
-
-    if (TemplateInstance ti = s.isInstantiated())
-        unSpeculative(sc, ti);
 }
 
 private extern (C++) final class ExpressionSemanticVisitor : Visitor
@@ -9258,8 +9217,6 @@ private extern (C++) final class ExpressionSemanticVisitor : Visitor
                                   conflict.kind(), conflict.toErrMsg());
             }
 
-            unSpeculative(sc, s);
-
             result = IntegerExp.createBool(true);
         }
         void no()
@@ -9298,9 +9255,7 @@ private extern (C++) final class ExpressionSemanticVisitor : Visitor
         }
 
         {
-            Scope* sc2 = sc.copy(); // keep sc.flags
-            sc2.tinst = null;
-            sc2.minst = null;
+            Scope* sc2 = sc.copy().makeSpeculative(); // keep sc.flags
             sc2.fullinst = true;
             sc2.traitsCompiles = true;
             Type t = dmd.typesem.trySemantic(e.targ, e.loc, sc2);
@@ -9561,8 +9516,6 @@ private extern (C++) final class ExpressionSemanticVisitor : Visitor
                     eSink.errorSupplemental(conflict.loc, "`%s` `%s` is defined here",
                                         conflict.kind(), conflict.toErrMsg());
                 }
-
-                unSpeculative(sc, s);
             }
             return yes();
         }
@@ -15657,6 +15610,12 @@ private extern (C++) final class ExpressionSemanticVisitor : Visitor
         if (f0 || f1 || f2)
             return setError();
 
+        // a lambda's type can still be inferred from the context
+        const valid1 = exp.e1.isFuncExp() || exp.e1.hasValidType();
+        const valid2 = exp.e2.isFuncExp() || exp.e2.hasValidType();
+        if (!valid1 || !valid2)
+            return setError();
+
         Type t1 = exp.e1.type;
         Type t2 = exp.e2.type;
 
@@ -16538,8 +16497,7 @@ Expression dotIdSemanticProp(DotIdExp exp, Scope* sc, bool gag)
         // For `x.alignof` get the alignment of the variable, not the alignment of its type
         const explicitAlignment = alignVar.alignment;
         const naturalAlignment = exp.e1.type.alignsize();
-        const actualAlignment = explicitAlignment.isDefault() ? naturalAlignment : explicitAlignment.get();
-        Expression e = new IntegerExp(exp.loc, actualAlignment, Type.tsize_t);
+        Expression e = new IntegerExp(exp.loc, explicitAlignment.actualAlignment(naturalAlignment), Type.tsize_t);
         return e;
     }
     else if ((exp.ident == Id.max || exp.ident == Id.min) && exp.e1.isBitField())
@@ -17954,7 +17912,7 @@ Expression modifiableLvalue(Expression _this, Scope* sc, Expression eorig = null
                             break;
                         if (!ff.type.isMutable)
                         {
-                            eSink.error(exp.loc, "cannot modify `%s` in `%s` function", exp.toErrMsg(), MODtoChars(type.mod));
+                            eSink.error(exp.loc, "cannot modify `%s` in `%s` function", exp.toErrMsg(), MODtoChars(ff.type.mod));
                             return ErrorExp.get();
                         }
                     }
@@ -18301,6 +18259,31 @@ bool verifyHookExist(Loc loc, ref Scope sc, Identifier id, string description, I
     auto eSink = global.errorSink;
     eSink.error(loc, "`%s.%s` not found. The current runtime does not support %.*s, or the runtime is corrupt.", module_.toErrMsg(), id.toErrMsg(), cast(int)description.length, description.ptr);
     return false;
+}
+
+/*********************************************
+ * Checks if the given expresion is a call to the runtime hook `id`.
+ *
+ * Params:
+ *    e = the expression to check
+ *    id = the identifier of the runtime hook
+ * Returns:
+ *    `e` cast to `CallExp` if it's the hook, `null` otherwise
+ */
+private CallExp isRuntimeHook(Expression e, Identifier id)
+{
+    if (auto ce = e.isCallExp())
+    {
+        if (auto ve = ce.e1.isVarExp())
+        {
+            if (auto fd = ve.var.isFuncDeclaration())
+            {
+                return fd.ident == id ? ce : null;
+            }
+        }
+    }
+
+    return null;
 }
 
 /***************************************
@@ -19009,11 +18992,6 @@ void semanticTypeInfo(Scope* sc, Type t)
         else
         {
             getTypeInfoType(sd.loc, t, sc);
-
-            // https://issues.dlang.org/show_bug.cgi?id=15149
-            // if the typeid operand type comes from a
-            // result of auto function, it may be yet speculative.
-            // unSpeculative(sc, sd);
         }
 
         /* Step 2: If the TypeInfo generation requires sd.semantic3, run it later.

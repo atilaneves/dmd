@@ -237,6 +237,10 @@ final class CParser(AST) : Parser!AST
             symbols = new AST.Dsymbols();
         }
 
+        // MSVC ignores `__pragma` here, so `if (c) __pragma(x) s;` keeps `s` as the body
+        while (token.value == TOK.__pragma)
+            uupragmaDirective(token.loc);
+
         switch (token.value)
         {
         case TOK.identifier:
@@ -247,7 +251,7 @@ final class CParser(AST) : Parser!AST
             {
                 case TOK.colon:
                 {
-                    // It's a label
+                    // It's a label (C11 6.8.1 / C23 6.8.2); may prefix a declaration.
                     auto ident = token.ident;
                     nextToken();    // advance to `:`
                     nextToken();    // advance past `:`
@@ -426,7 +430,7 @@ final class CParser(AST) : Parser!AST
 
         case TOK.leftCurly:
         {
-            /* C11 6.8.2
+            /* C11 6.8.2 / C23 6.8.3
              * compound-statement:
              *    { block-item-list (opt) }
              *
@@ -437,6 +441,7 @@ final class CParser(AST) : Parser!AST
              * block-item:
              *    declaration
              *    statement
+             *    label                 // C23 addition
              */
             nextToken();
             if (flags & ParseStatementFlags.curlyScope)
@@ -712,6 +717,14 @@ final class CParser(AST) : Parser!AST
             }
             break;
 
+        case TOK.rightCurly:
+            if (flags & ParseStatementFlags.curlyScope) // `{ ... __pragma(x) }`
+            {
+                s = new AST.ExpStatement(loc, cast(AST.Expression)null);
+                break;
+            }
+            goto default;
+
         default:
             error("found `%s` instead of statement", token.toChars());
             goto Lerror;
@@ -767,6 +780,7 @@ final class CParser(AST) : Parser!AST
      *    ( expression )
      *    generic-selection
      *    __builtin_va_arg(assign_expression, type)
+     *    __builtin_types_compatible_p(type, type)
      */
     AST.Expression cparsePrimaryExp()
     {
@@ -793,6 +807,11 @@ final class CParser(AST) : Parser!AST
                 else if (token.ident is Id.builtin_va_arg)
                 {
                     e = cparseBuiltin_va_arg();
+                    break;
+                }
+                else if (token.ident is Id.builtin_types_compatible_p)
+                {
+                    e = cparseBuiltinTypesCompatibleP();
                     break;
                 }
                 else
@@ -1014,6 +1033,11 @@ final class CParser(AST) : Parser!AST
                     e = new AST.ArrayExp(loc, e, arguments);
                     continue;
                 }
+
+            case TOK.__pragma: // MSVC ignores it after an operand
+                uupragmaDirective(loc);
+                continue;
+
             default:
                 return e;
             }
@@ -1685,6 +1709,39 @@ final class CParser(AST) : Parser!AST
     }
 
     /*****************************
+     * gcc extension:
+     *    int __builtin_types_compatible_p(type, type)
+     * Rewrite as a call to the `__builtin_types_compatible_p` template
+     * from `__builtins`, with the two types as template arguments:
+     *    __builtin_types_compatible_p!(type, type)();
+     * Lexer is on `__builtin_types_compatible_p`
+     */
+    private AST.Expression cparseBuiltinTypesCompatibleP()
+    {
+        importBuiltins = true;  // need __builtin_types_compatible_p
+
+        nextToken();
+        check(TOK.leftParenthesis);
+
+        auto t1 = cparseTypeName();
+        check(TOK.comma);
+        auto t2 = cparseTypeName();
+
+        auto tiargs = new AST.Objects();
+        tiargs.push(t1);
+        tiargs.push(t2);
+
+        const loc = loc;
+        auto ti = new AST.TemplateInstance(loc, Id.builtin_types_compatible_p, tiargs);
+        auto tie = new AST.ScopeExp(loc, ti);
+
+        AST.Expression e = new AST.CallExp(loc, tie, new AST.Expressions());
+
+        check(TOK.rightParenthesis);
+        return e;
+    }
+
+    /*****************************
      * gcc extension: https://gcc.gnu.org/onlinedocs/gcc/Statement-Exprs.html
      * Represent as a function literal, then call the function literal.
      * Parser is on opening curly brace.
@@ -1834,6 +1891,15 @@ final class CParser(AST) : Parser!AST
             if (!tt ||
                 !tt.id && (tt.tok == TOK.struct_ || tt.tok == TOK.union_))
                 return; // legal but meaningless empty declaration, ignore it
+
+            if (tt.tok == TOK.enum_ && tt.members && tt.members.length == 0)
+            {
+                // C11 6.7.2.2-1: no declarator here to justify the MSVC extension (#24519)
+                if (tt.id)
+                    error(tt.loc, "no members for `enum %s`", tt.id.toErrMsg());
+                else
+                    error(tt.loc, "no members for anonymous enum");
+            }
 
             if (tt.members || tt.tok != TOK.enum_)
                 declareTag(tt, specifier);
@@ -2959,7 +3025,7 @@ final class CParser(AST) : Parser!AST
                     }
                     nextToken();
 
-                    if (token.value == TOK.__stdcall) // T (__stdcall*fp)();
+                    while (token.value == TOK.__stdcall) // T (__stdcall*fp)();
                     {
                         specifier.mod |= MOD.x__stdcall;
                         nextToken();
@@ -3067,15 +3133,17 @@ final class CParser(AST) : Parser!AST
                         }
                         if (ts.isStaticOrDynamicArray())
                         {
+                            const isTypedef = ts is t; // array comes from a typedef, not this declarator
                             /* C11 6.7.6.2-1: type qualifiers and 'static' shall only appear
                              * in the outermost array type derivation.
                              */
-                            if (isStatic || mod)
+                            if (!isTypedef && (isStatic || mod))
                                 error("static or type qualifier used in non-outermost array type derivation");
                             /* C11 6.7.6.2-1: the element type shall not be an incomplete or
                              * function type.
                              */
-                            if (ta.isTypeSArray() && ta.isTypeSArray().isIncomplete() && !isVLA)
+                            if (ta.isTypeSArray() && ta.isTypeSArray().isIncomplete() && !isVLA &&
+                                (!isTypedef || t.isTypeSArray() && t.isTypeSArray().isIncomplete()))
                                 error("array type has incomplete element type `%s`", ta.toErrMsg());
                         }
 
@@ -3255,13 +3323,6 @@ final class CParser(AST) : Parser!AST
         STC varargsStc;
 
         check(TOK.leftParenthesis);
-        if (token.value == TOK.void_ && peekNext() == TOK.rightParenthesis) // func(void)
-        {
-            nextToken();
-            nextToken();
-            return AST.ParameterList(parameters, varargs, varargsStc);
-        }
-
         if (token.value == TOK.rightParenthesis)        // func()
         {
             nextToken();
@@ -3322,6 +3383,9 @@ final class CParser(AST) : Parser!AST
                 cparseGnuAttributes(specifier);
             if (specifier.mod & MOD.xconst)
                 t = toConst(t);
+            if (parameters.length == 0 && !id.name && token.value == TOK.rightParenthesis &&
+                t.ty == AST.Tvoid && !t.mod && !specifier.mod)
+                break; // func(void) = empty parameter list in C
             auto param = new AST.Parameter(id.name ? id.loc : typeLoc,
                                            specifiersToSTC(LVL.parameter, specifier),
                                            t, id.name, null, null, null);
@@ -4001,13 +4065,8 @@ final class CParser(AST) : Parser!AST
             nextToken();
             members = new AST.Dsymbols();
 
-            if (token.value == TOK.rightCurly)  // C11 6.7.2.2-1
-            {
-                if (tag)
-                    error("no members for `enum %s`", tag.toErrMsg());
-                else
-                    error("no members for anonymous enum");
-            }
+            // C11 6.7.2.2-1: allow empty enums as an MSVC extension (#24519);
+            // cparseDeclaration still rejects the declarator-less case (#21962)
 
             while (token.value == TOK.identifier)
             {
@@ -4160,6 +4219,8 @@ final class CParser(AST) : Parser!AST
                     (*decls)[0] = d;
                     d = new AST.AlignDeclaration(d.loc, tagSpecifier.packalign, decls);
                 }
+                // `packed` only applies to the members, they determine the struct alignment
+                tagSpecifier.packalign.setUnknown();
             }
         }
         else if (!tag)
@@ -4167,7 +4228,7 @@ final class CParser(AST) : Parser!AST
 
         // many ways and places to declare alignment
         if (tagSpecifier.packalign.isUnknown() && !this.packalign.isUnknown())
-            tagSpecifier.packalign.set(this.packalign.get());
+            tagSpecifier.packalign = this.packalign;
 
         /* Need semantic information to determine if this is a declaration,
          * redeclaration, or reference to existing declaration.
@@ -4553,7 +4614,7 @@ final class CParser(AST) : Parser!AST
         else if (t.value == TOK.leftParenthesis)
         {
             t = peek(t);
-            if (t.value == TOK.__stdcall)
+            while (t.value == TOK.__stdcall)
                 t = peek(t);
             if (!isCDeclarator(t, declarator))
                 return false;
@@ -6109,9 +6170,10 @@ final class CParser(AST) : Parser!AST
                              *  #define ID identifier ( args )
                              *  #define ID ~expression
                              *  #define ID !expression
-                             * where the macro body is exactly a function-like macro call
-                             * or a unary `~`/`!` applied to one (no additional operators
-                             * that could cause precedence issues).
+                             *  #define ID identifier
+                             * where the macro body is exactly a function-like macro call,
+                             * a unary `~`/`!` applied to one, or a bare identifier (no
+                             * additional operators that could cause precedence issues).
                              * Rewrite to a template function:
                              *  auto ID()() { return identifier(args); }
                              */
@@ -6122,12 +6184,13 @@ final class CParser(AST) : Parser!AST
                                 break;                          // abandon this #define
                             if (token.value != TOK.endOfFile)   // did not consume the entire line
                                 break;
-                            // Only allow bare function calls or a top-level `~`/`!` to avoid
-                            // precedence issues. E.g., `#define X FUNC(5)` and
-                            // `#define X ~FUNC(5)` are safe (unary operators bind tighter
-                            // than any binary operator), but `#define X FUNC(5) + 1` would
-                            // have different semantics in D vs C when used as `X * 2`.
-                            if (!exp.isCallExp() && !exp.isComExp() && !exp.isNotExp())
+                            // Only allow bare function calls, a top-level `~`/`!`, or a bare
+                            // identifier to avoid precedence issues. E.g., `#define X FUNC(5)`,
+                            // `#define X ~FUNC(5)` and `#define X OTHER_ID` are safe (calls and
+                            // unary operators bind tighter than any binary operator, and a bare
+                            // identifier has no operator at all), but `#define X FUNC(5) + 1`
+                            // would have different semantics in D vs C when used as `X * 2`.
+                            if (!exp.isCallExp() && !exp.isComExp() && !exp.isNotExp() && !exp.isIdentifierExp())
                                 break;
                             addNullaryTemplate(exp, id);
                             ++p;

@@ -544,7 +544,7 @@ static if (0)
         static if (MARS)
         {
             if (config.exe == EX_WIN64)
-                win64_pdata(sfunc, localsize);
+                win64_pdata(*sfunc, localsize);
         }
 
         static if (MARS)
@@ -2826,7 +2826,7 @@ void codelem(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs,uin
     if (!(constflag & 1) && pretregs & tmask & ~cg.regcon.mvar)
         pretregs &= ~cg.regcon.mvar;                      /* can't use register vars */
 
-    uint op = e.Eoper;
+    OPER op = e.Eoper;
     if (e.Ecount && e.Ecount != e.Ecomsub)     // if common subexp
     {
         comsub(cdb,e, pretregs);
@@ -2905,7 +2905,6 @@ void codelem(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs,uin
                 switch (tybasic(e.Ety))
                 {
                     case TYbool:
-                    case TYchar:
                     case TYschar:
                     case TYuchar:
                         pretregs |= BYTEREGS;

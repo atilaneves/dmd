@@ -1823,6 +1823,127 @@ bool isPOD(StructDeclaration sd)
     return true;
 }
 
+/****************
+ * Find virtual function matching identifier and type.
+ * Used to build virtual function tables for interface implementations.
+ * Params:
+ *  _this = ClassDeclaration's vtbl to search
+ *  ident = function's identifier
+ *  tf = function's type
+ * Returns:
+ *  function symbol if found, null if not
+ * Errors:
+ *  prints error message if more than one match
+ */
+FuncDeclaration findFunc(ClassDeclaration _this, Identifier ident, TypeFunction tf)
+{
+    //printf("ClassDeclaration.findFunc(%s, %s) %s\n", ident.toChars(), tf.toChars(), toChars());
+    FuncDeclaration fdmatch = null;
+    FuncDeclaration fdambig = null;
+
+    void updateBestMatch(FuncDeclaration fd)
+    {
+        fdmatch = fd;
+        fdambig = null;
+        //printf("Lfd fdmatch = %s %s [%s]\n", fdmatch.toChars(), fdmatch.type.toChars(), fdmatch.loc.toChars());
+    }
+
+    void searchVtbl(ref Dsymbols vtbl)
+    {
+        bool seenInterfaceVirtual;
+        foreach (s; vtbl)
+        {
+            auto fd = s.isFuncDeclaration();
+            if (!fd)
+                continue;
+
+            // the first entry might be a ClassInfo
+            //printf("\t[%d] = %s\n", i, fd.toChars());
+            if (ident != fd.ident || fd.type.covariant(tf) != Covariant.yes)
+            {
+                //printf("\t\t%d\n", fd.type.covariant(tf));
+                continue;
+            }
+
+            //printf("fd.parent.isClassDeclaration() = %p\n", fd.parent.isClassDeclaration());
+            if (!fdmatch)
+            {
+                updateBestMatch(fd);
+                continue;
+            }
+            if (fd == fdmatch)
+                continue;
+
+            /* Functions overriding interface functions for extern(C++) with VC++
+             * are not in the normal vtbl, but in vtblFinal. If the implementation
+             * is again overridden in a child class, both would be found here.
+             * The function in the child class should override the function
+             * in the base class, which is done here, because searchVtbl is first
+             * called for the child class. Checking seenInterfaceVirtual makes
+             * sure, that the compared functions are not in the same vtbl.
+             */
+            if (fd.interfaceVirtual &&
+                fd.interfaceVirtual is fdmatch.interfaceVirtual &&
+                !seenInterfaceVirtual &&
+                fdmatch.type.covariant(fd.type) == Covariant.yes)
+            {
+                seenInterfaceVirtual = true;
+                continue;
+            }
+
+            {
+            // Function type matching: exact > covariant
+            MATCH m1 = tf.equals(fd.type) ? MATCH.exact : MATCH.nomatch;
+            MATCH m2 = tf.equals(fdmatch.type) ? MATCH.exact : MATCH.nomatch;
+            if (m1 > m2)
+            {
+                updateBestMatch(fd);
+                continue;
+            }
+            else if (m1 < m2)
+                continue;
+            }
+            {
+            MATCH m1 = (tf.mod == fd.type.mod) ? MATCH.exact : MATCH.nomatch;
+            MATCH m2 = (tf.mod == fdmatch.type.mod) ? MATCH.exact : MATCH.nomatch;
+            if (m1 > m2)
+            {
+                updateBestMatch(fd);
+                continue;
+            }
+            else if (m1 < m2)
+                continue;
+            }
+            {
+            // The way of definition: non-mixin > mixin
+            MATCH m1 = fd.parent.isClassDeclaration() ? MATCH.exact : MATCH.nomatch;
+            MATCH m2 = fdmatch.parent.isClassDeclaration() ? MATCH.exact : MATCH.nomatch;
+            if (m1 > m2)
+            {
+                updateBestMatch(fd);
+                continue;
+            }
+            else if (m1 < m2)
+                continue;
+            }
+
+            fdambig = fd;
+            //printf("Lambig fdambig = %s %s [%s]\n", fdambig.toChars(), fdambig.type.toChars(), fdambig.loc.toChars());
+        }
+    }
+
+    searchVtbl(_this.vtbl);
+    for (auto cd = _this; cd; cd = cd.baseClass)
+    {
+        searchVtbl(cd.vtblFinal);
+    }
+
+    if (fdambig)
+        _this.classError("%s `%s` ambiguous virtual function `%s`", fdambig.toChars());
+
+    return fdmatch;
+}
+
 /****************************************
  * Fill in vtbl[] for base class based on member functions of class cd.
  * Input:
@@ -2404,6 +2525,16 @@ private extern(C++) final class DsymbolSemanticVisitor : Visitor
                     resolveDollarToZero(next, loc);
             }
         }
+        /* `scope c = new C` may go on the stack, so semantic must not lower
+         * the `new` to a GC hook. Undone below if `c` turns out not to be a class.
+         */
+        if (dsym.isScope() && dsym._init)
+        {
+            if (auto ei = dsym._init.isExpInitializer())
+                if (auto ne = ei.exp.isNewExp())
+                    ne.onstack = !ne.placement;
+        }
+
         if (!dsym.type || autoDollarDims.length)
         {
             dsym.inuse++;
@@ -3358,6 +3489,8 @@ private extern(C++) final class DsymbolSemanticVisitor : Visitor
                                 ne.onstack = 1;
                                 dsym.onstack = true;
                             }
+                            else
+                                ne.onstack = false;
                         }
                         else if (auto fe = ex.isFuncExp())
                         {
@@ -3742,7 +3875,7 @@ private extern(C++) final class DsymbolSemanticVisitor : Visitor
         Module importer = sc._module;
         if (sc.minst && sc.tinst)
         {
-            importer = sc.minst;
+            importer = sc.instantiatingModule();
             if (!sc.tinst.importedModules.contains(imp.mod))
                 sc.tinst.importedModules.push(imp.mod);
         }
@@ -5141,9 +5274,7 @@ private extern(C++) final class DsymbolSemanticVisitor : Visitor
             if (scall)
             {
                 const xerrors = global.startGagging();
-                sc = sc.push();
-                sc.tinst = null;
-                sc.minst = null;
+                sc = sc.push().makeSpeculative();
                 auto fcall = resolveFuncCall(sd.loc, sc, scall, null, null, ArgumentList(), FuncResolveFlag.quiet);
                 sc = sc.pop();
                 global.endGagging(xerrors);
@@ -5422,7 +5553,7 @@ private extern(C++) final class DsymbolSemanticVisitor : Visitor
                 {
                     incompatError();
                     eSink.errorSupplemental(a_field.loc, "Field %u differs in name", cast(uint)i);
-                    eSink.errorSupplemental(a_field.loc, "(anonymous)", a_field.ident.toChars());
+                    eSink.errorSupplemental(a_field.loc, "(anonymous)");
                     eSink.errorSupplemental(b_field.loc, "%s", b_field.ident.toChars());
                     return false;
                 }
@@ -8993,11 +9124,12 @@ private extern(C++) class SetFieldOffsetVisitor : Visitor
         enum log = false;
         static if (log)
         {
-            printf("BitFieldDeclaration::setFieldOffset(ad: %s, field: %s)\n", ad.toChars(), bfd.toChars());
+            printf("--------- BitFieldDeclaration::setFieldOffset(ad: %s, field: %s) ----------\n", ad.toChars(), bfd.toChars());
             void print(const FieldState* fieldState)
             {
                 fieldState.print();
-                printf("          fieldWidth   = %d bits\n",    bfd.fieldWidth);
+                printf("      bfd.fieldWidth   = %d bits\n",    bfd.fieldWidth);
+                printf("      bfd.bitOffset    = %d bits\n",    bfd.bitOffset);
             }
             print(fieldState);
         }
@@ -10171,17 +10303,17 @@ private extern(C++) class OneMemberVisitor : Visitor
 }
 
 /****************************************
-* Return true if any of the members are static ctors or static dtors, or if
-* any members have members that are.
+* Return true if `d` contains code that runs without being called:
+* static ctors or dtors, or unittests when compiling with `-unittest`.
 */
-bool hasStaticCtorOrDtor(Dsymbol d)
+bool runsWithoutBeingCalled(Dsymbol d)
 {
-    scope v = new HasStaticCtorOrDtor();
+    scope v = new RunsWithoutBeingCalled();
     d.accept(v);
     return v.result;
 }
 
-private extern(C++) class HasStaticCtorOrDtor : Visitor
+private extern(C++) class RunsWithoutBeingCalled : Visitor
 {
     import dmd.mtype : Type;
 
@@ -10190,27 +10322,16 @@ private extern(C++) class HasStaticCtorOrDtor : Visitor
 
     // attrib.d
     override void visit(AttribDeclaration ad){
-        result = ad.include(null).foreachDsymbol( (s) { return s.hasStaticCtorOrDtor(); } ) != 0;
+        result = ad.include(null).foreachDsymbol( (s) { return s.runsWithoutBeingCalled(); } ) != 0;
     }
 
     // dsymbol.d
     override void visit(Dsymbol d){
-        //printf("Dsymbol::hasStaticCtorOrDtor() %s\n", toChars());
         result = false;
     }
 
     override void visit(ScopeDsymbol sd) {
-        if (sd.members)
-        {
-            for (size_t i = 0; i < sd.members.length; i++)
-            {
-                Dsymbol member = (*(sd.members))[i];
-                if (member.hasStaticCtorOrDtor())
-                    result = true;
-                    return;
-            }
-        }
-        result = false;
+        result = sd.members && sd.members.foreachDsymbol( (s) { return s.runsWithoutBeingCalled(); } ) != 0;
     }
 
     // dtemplate.d
@@ -10225,6 +10346,10 @@ private extern(C++) class HasStaticCtorOrDtor : Visitor
 
     override void visit(StaticDtorDeclaration sdd) @nogc nothrow pure @safe {
         result = true;
+    }
+
+    override void visit(UnitTestDeclaration utd) {
+        result = global.params.useUnitTests;
     }
 }
 
@@ -10790,7 +10915,7 @@ private extern(C++) class FinalizeSizeVisitor : Visitor
         // Round struct size up to next alignsize boundary.
         // This will ensure that arrays of structs will get their internals
         // aligned properly.
-        const alignTo = (sd.alignment.isDefault() || sd.alignment.isPack()) ? sd.alignsize : sd.alignment.get();
+        const alignTo = sd.alignment.actualAlignment(sd.alignsize);
         sd.structsize = (sd.structsize + alignTo - 1) & ~(alignTo - 1);
 
         sd.sizeok = Sizeok.done;

@@ -35,7 +35,6 @@ import dmd.arraytypes;
 import dmd.astenums;
 import dmd.attrib;
 import dmd.canthrow;
-import dmd.ctfeexpr;
 import dmd.dcast : implicitConvTo;
 import dmd.dclass;
 import dmd.declaration;
@@ -216,7 +215,12 @@ package(dmd.glue)
 Symbol* toStringSymbol(const(char)* str, size_t len, size_t sz)
 {
     //printf("toStringSymbol() %s\n", str);
-    auto sv = stringTab.update(str, len * sz);
+    import dmd.common.outbuffer : OutBuffer;
+    OutBuffer key;
+    key.setsize(0);
+    key.writeByte(cast(ubyte)sz);
+    key.write(str[0 .. len * sz]);
+    auto sv = stringTab.update(cast(const(char)*)key[].ptr, key.length);
     if (sv.value)
         return sv.value;
 
@@ -285,7 +289,7 @@ Symbol* toStringSymbol(const(char)* str, size_t len, size_t sz)
     Symbol* si;
     si = symbol_calloc(buf[]);
     si.Sclass = SC.comdat;
-    si.Stype = type_static_array(cast(uint)(len * sz), tstypes[TYchar]);
+    si.Stype = type_static_array(cast(uint)(len * sz), tstypes[TYuchar]);
     si.Stype.Tcount++;
     type_setmangle(&si.Stype, Mangle.c);
     si.Sflags |= SFLnodebug | SFLartifical;
@@ -582,6 +586,10 @@ bool isDllImported(Dsymbol symbl)
         const isBeingCompiled = mod.isRoot();
         return !isBeingCompiled; // non-root ModuleInfo symbol
     }
+
+    // Emitted as COMDAT into every object that references it
+    if (needsLinkonceCodegen(symbl))
+        return false;
 
     // Check to see if a template has been instatiated in current compilation,
     //  if it is defined in a external module, its DllImport.
@@ -1221,24 +1229,8 @@ elem* toElem(Expression e, ref IRState irs)
         }
         else if (tb.ty == Tpointer)
         {
-            if (config.objfmt == OBJ_MACH && target.isAArch64)
-            {
-                Symbol* si = toStringSymbol(se);
-                e = el_ptr(si);
-            }
-            else
-            {
-                e = el_calloc();
-                e.Eoper = OPstring;
-                // freed in el_free
-                string s;
-                const n = cast(int)se.numberOfCodeUnits(0, s);
-                const len = cast(size_t)((n + 1) * se.sz);
-                e.Vstring = cast(char *)mem_malloc2(cast(uint) len);
-                se.writeTo(e.Vstring, true);
-                e.Vstrlen = len;
-                e.Ety = TYnptr;
-            }
+            Symbol* si = toStringSymbol(se);
+            e = el_ptr(si);
         }
         else
         {
@@ -1809,7 +1801,7 @@ elem* toElem(Expression e, ref IRState irs)
 
     /********************************************
      */
-    elem* toElemBin(BinExp be, int op)
+    elem* toElemBin(BinExp be, OPER op)
     {
         //printf("toElemBin() '%s'\n", be.toChars());
 
@@ -1831,7 +1823,7 @@ elem* toElem(Expression e, ref IRState irs)
         return e;
     }
 
-    elem* toElemBinAssign(BinAssignExp be, int op)
+    elem* toElemBinAssign(BinAssignExp be, OPER op)
     {
         //printf("toElemBinAssign() '%s'\n", be.toChars());
         //printAST(be);
@@ -1930,7 +1922,7 @@ elem* toElem(Expression e, ref IRState irs)
 
     elem* visitAdd(AddExp e)
     {
-        int op = OPadd;
+        OPER op = OPadd;
         if (e.type.isComplex())
         {
             const ty  = e.type.ty;
@@ -2441,7 +2433,7 @@ elem* toElem(Expression e, ref IRState irs)
             https://issues.dlang.org/show_bug.cgi?id=23120
 
             If rhs is a noreturn expression, then there is no point
-            to generate any code for the noreturen variable.
+            to generate any code for the noreturn variable.
          */
         if (ae.e2.type.isTypeNoreturn())
             return setResult(toElem(ae.e2, irs));
@@ -2766,7 +2758,7 @@ elem* toElem(Expression e, ref IRState irs)
 
                 elem* el = e1;
                 elem* enbytes = el_long(TYsize_t, sz);
-                elem* evalue = el_long(TYchar, 0);
+                elem* evalue = el_long(TYuchar, 0);
 
                 el = el_una(OPaddr, TYnptr, el);
                 elem* e = el_param(enbytes, evalue);
@@ -2802,7 +2794,7 @@ elem* toElem(Expression e, ref IRState irs)
                     ae.e2.type.isZeroInit(ae.e2.loc))
                 {
                     elem* enbytes = el_long(TYsize_t, ae.e1.type.size());
-                    elem* evalue = el_long(TYchar, 0);
+                    elem* evalue = el_long(TYuchar, 0);
                     elem* el = el_una(OPaddr, TYnptr, e1);
                     elem* e = el_bin(OPmemset,TYnptr, el, el_param(enbytes, evalue));
                     return setResult2(e);
@@ -2846,7 +2838,7 @@ elem* toElem(Expression e, ref IRState irs)
 
                 elem* el = e1;
                 elem* enbytes = el_long(TYsize_t, sz);
-                elem* evalue = el_long(TYchar, 0);
+                elem* evalue = el_long(TYuchar, 0);
 
                 el = el_una(OPaddr, TYnptr, el);
                 elem* e = el_param(enbytes, evalue);
@@ -3429,18 +3421,19 @@ elem* toElem(Expression e, ref IRState irs)
         auto bf = v.isBitFieldDeclaration();
         if (bf)
         {
+            //printf("DotVarExp.toElem('%s')\n", v.toChars());
             // adjust bit offset for bitfield so the type tym encloses the bitfield
             const szbits = tysize(tym) * 8;
-            uint memalignsize = target.fieldalign(dve.type);
+            //uint memalignsize = target.fieldalign(dve.type);
             auto bitOffset = bf.bitOffset;
-            if (bitOffset + bf.fieldWidth > szbits)
+            //printf("voffset %u bitOffset %u fieldWidth %u szbits %u memalignsize %u\n", cast(uint)voffset, bitOffset, bf.fieldWidth, szbits, memalignsize);
+            while (bitOffset + bf.fieldWidth > szbits)
             {
-                const advance = bf.bitOffset / (memalignsize * 8);
-                voffset += advance * memalignsize;
-                bitOffset -= advance * memalignsize * 8;
-                assert(bitOffset + bf.fieldWidth <= szbits);
+                assert(bitOffset >= 8);
+                bitOffset -= 8;
+                voffset += 1;
             }
-            //printf("voffset %u bitOffset %u fieldWidth %u bits %u\n", cast(uint)voffset, bitOffset, bf.fieldWidth, szbits);
+            //printf("voffset %u bitOffset %u fieldWidth %u szbits %u\n", cast(uint)voffset, bitOffset, bf.fieldWidth, szbits);
             bitfieldarg = bf.fieldWidth * 256 + bitOffset;
         }
 
@@ -5848,7 +5841,6 @@ elem* callfunc(Loc loc,
                     switch (tybasic(ea.Ety))
                     {
                         case TYbool:
-                        case TYchar:
                         case TYuchar:
                             opc = OPu8_16;
                             goto L1;
@@ -5857,7 +5849,6 @@ elem* callfunc(Loc loc,
                             opc = OPs8_16;
                             goto L1;
 
-                        case TYwchar_t:
                         case TYushort:
                             opc = OPu16_32;
                             goto L1;
@@ -6682,12 +6673,12 @@ Lagain:
         tym_t tym;
         switch (r)
         {
-            case RTLSYM.MEMSET8:      tym = TYchar;     break;
+            case RTLSYM.MEMSET8:      tym = TYuchar;    break;
             case RTLSYM.MEMSET16:     tym = TYshort;    break;
             case RTLSYM.MEMSET32:     tym = TYlong;     break;
             case RTLSYM.MEMSET64:     tym = TYllong;    break;
-            case RTLSYM.MEMSET80:     tym = TYreal;  break;
-            case RTLSYM.MEMSET160:    tym = TYcreal; break;
+            case RTLSYM.MEMSET80:     tym = TYreal;     break;
+            case RTLSYM.MEMSET160:    tym = TYcreal;    break;
             case RTLSYM.MEMSET128:    tym = TYcdouble;  break;
             case RTLSYM.MEMSET128ii:  tym = TYucent;    break;
             case RTLSYM.MEMSETFLOAT:  tym = TYfloat;    break;
@@ -6754,7 +6745,7 @@ elem* fillHole(Symbol* stmp, size_t poffset, size_t offset2, size_t maxoff)
         tym_t ty;
         switch (sz)
         {
-            case 1: ty = TYchar;        break;
+            case 1: ty = TYuchar;       break;
             case 2: ty = TYshort;       break;
             case 3:
                 ty = TYshort;

@@ -18,8 +18,8 @@ nothrow:
 @safe:
 pure:
 
-alias OPER = int;
-enum
+alias OPER = ubyte;
+enum : ubyte
 {
         OPunde,                 // place holder for undefined operator
 
@@ -290,6 +290,7 @@ int convidx(OPER op) { return op - CNVOPMIN; }
  */
 
 /* optab1[]     */      /* Use byte arrays to avoid index scaling       */
+private
 enum
 {
     _OTbinary       = 1,
@@ -303,6 +304,7 @@ enum
 }
 
 /* optab2[]     */
+private
 enum
 {
     _OTlogical      = 1,
@@ -315,6 +317,7 @@ enum
 }
 
 // optab3[]
+private
 enum
 {
     _OTboolnop      = 1,
@@ -346,12 +349,14 @@ ubyte OTboolnop(OPER op)   { return optab3[op] & _OTboolnop; }
 bool  OTcalldef(OPER op)   { return OTcall(op) || op == OPstrcpy || op == OPstrcat || op == OPmemcpy; }
 
 /* Convert op= to op    */
-OPER opeqtoop(OPER opx)   { return opx - OPaddass + OPadd; }
+OPER opeqtoop(OPER opx)   { return cast(OPER)(opx - OPaddass + OPadd); }
 
 /* Convert op to op=    */
-OPER optoopeq(OPER opx)   { return opx - OPadd + OPaddass; }
+OPER optoopeq(OPER opx)   { return cast(OPER)(opx - OPadd + OPaddass); }
 
 public import dmd.backend.cgelem : swaprel;
+
+private:
 
 /***************************
  * Determine properties of an elem.
@@ -406,7 +411,7 @@ immutable ubyte[OPMAX] optab3 =
     return tab;
 } ();
 
-private enum RELMAX = RELOPMAX - RELOPMIN + 1;
+enum RELMAX = RELOPMAX - RELOPMIN + 1;
 
 immutable ubyte[RELMAX] _rel_exception =
 () {
@@ -479,7 +484,7 @@ immutable ubyte[RELMAX] _rel_not =
 immutable ubyte[RELMAX] _rel_swap =
 () {
     ubyte[RELMAX] tab;
-    foreach (op; RELOPMIN .. RELOPMAX + 1)
+    foreach (OPER op; RELOPMIN .. RELOPMAX + 1)
     {
         OPER opswap;
         switch (op)
@@ -531,7 +536,7 @@ immutable ubyte[RELMAX] _rel_swap =
 immutable ubyte[RELMAX] _rel_integral =
 () {
     ubyte[RELMAX] tab;
-    foreach (op; RELOPMIN .. RELOPMAX + 1)
+    foreach (OPER op; RELOPMIN .. RELOPMAX + 1)
     {
         OPER opintegral;
         switch (op)
@@ -578,6 +583,7 @@ immutable ubyte[RELMAX] _rel_integral =
  *
  * Used for reordering elem trees to minimize register usage.
  */
+public
 immutable ubyte[OPMAX] opcost = () {
     ubyte[OPMAX] tab = 0;
     foreach (o; Eunary)
@@ -605,6 +611,7 @@ immutable ubyte[OPMAX] opcost = () {
     return tab;
 } ();
 
+public
 static immutable string[OPMAX] debtab =
 [
     OPunde:    "unde",
@@ -789,8 +796,6 @@ static immutable string[OPMAX] debtab =
     OPva_start: "va_start",
     OPprefetch: "prefetch",
 ];
-
-private:
 
 /****
  * Different categories of operators.

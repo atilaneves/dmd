@@ -39,85 +39,6 @@ import dmd.tokens;
 import dmd.typesem;
 import dmd.timetrace;
 
-/****************************************************************/
-/* A type meant as a union of all the Expression types,
- * to serve essentially as a Variant that will sit on the stack
- * during CTFE to reduce memory consumption.
- */
-extern (D) struct UnionExp
-{
-    // yes, default constructor does nothing
-    extern (D) this(Expression e) nothrow
-    {
-        memcpy(&this, cast(void*)e, e.size);
-    }
-
-    /* Extract pointer to Expression
-     */
-    extern (D) Expression exp() return nothrow
-    {
-        return cast(Expression)&u;
-    }
-
-    /* Convert to an allocated Expression
-     */
-    extern (D) Expression copy()
-    {
-        Expression e = exp();
-        //if (e.size > sizeof(u)) printf("%s\n", EXPtoString(e.op).ptr);
-        assert(e.size <= u.sizeof);
-        switch (e.op)
-        {
-            case EXP.cantExpression:    return CTFEExp.cantexp;
-            case EXP.voidExpression:    return CTFEExp.voidexp;
-            case EXP.break_:            return CTFEExp.breakexp;
-            case EXP.continue_:         return CTFEExp.continueexp;
-            case EXP.goto_:             return CTFEExp.gotoexp;
-            default:                    return e.copy();
-        }
-    }
-
-private:
-    // Ensure that the union is suitably aligned.
-    align(real_t.alignof > 8 ? real_t.alignof : 8) union _AnonStruct_u
-    {
-        char[__traits(classInstanceSize, Expression)] exp;
-        char[__traits(classInstanceSize, IntegerExp)] integerexp;
-        char[__traits(classInstanceSize, ErrorExp)] errorexp;
-        char[__traits(classInstanceSize, RealExp)] realexp;
-        char[__traits(classInstanceSize, ComplexExp)] complexexp;
-        char[__traits(classInstanceSize, SymOffExp)] symoffexp;
-        char[__traits(classInstanceSize, StringExp)] stringexp;
-        char[__traits(classInstanceSize, ArrayLiteralExp)] arrayliteralexp;
-        char[__traits(classInstanceSize, AssocArrayLiteralExp)] assocarrayliteralexp;
-        char[__traits(classInstanceSize, StructLiteralExp)] structliteralexp;
-        char[__traits(classInstanceSize, CompoundLiteralExp)] compoundliteralexp;
-        char[__traits(classInstanceSize, NullExp)] nullexp;
-        char[__traits(classInstanceSize, DotVarExp)] dotvarexp;
-        char[__traits(classInstanceSize, AddrExp)] addrexp;
-        char[__traits(classInstanceSize, IndexExp)] indexexp;
-        char[__traits(classInstanceSize, SliceExp)] sliceexp;
-        char[__traits(classInstanceSize, VectorExp)] vectorexp;
-    }
-
-    _AnonStruct_u u;
-}
-
-void emplaceExp(T : Expression, Args...)(void* p, Args args)
-{
-    static if (__VERSION__ < 2099)
-        const init = typeid(T).initializer;
-    else
-        const init = __traits(initSymbol, T);
-    p[0 .. __traits(classInstanceSize, T)] = init[];
-    (cast(T)p).__ctor(args);
-}
-
-void emplaceExp(T : UnionExp)(T* p, Expression e) nothrow
-{
-    memcpy(p, cast(void*)e, e.size);
-}
-
 // Generate an error message when this exception is not caught
 void generateUncaughtError(ThrownExceptionExp tee)
 {
@@ -256,6 +177,15 @@ UnionExp copyLiteralImpl(Expression e)
         r.ownedByCtfe = OwnedBy.ctfe;
         return ue;
     }
+    if (auto ve = e.isVectorExp())
+    {
+        emplaceExp!(VectorExp)(&ue, e.loc, copyLiteralImpl(ve.e1).copy(), ve.to);
+        auto r = ue.exp().isVectorExp();
+        r.type = e.type;
+        r.dim = ve.dim;
+        r.ownedByCtfe = OwnedBy.ctfe;
+        return ue;
+    }
     if (auto aae = e.isAssocArrayLiteralExp())
     {
         emplaceExp!(AssocArrayLiteralExp)(&ue, aae.loc, copyLiteralArray(aae.keys), copyLiteralArray(aae.values));
@@ -325,7 +255,6 @@ UnionExp copyLiteralImpl(Expression e)
     case EXP.float64:
     case EXP.complex80:
     case EXP.void_:
-    case EXP.vector:
     case EXP.typeid_:
         // Simple value types
         // Keep e1 for DelegateExp and DotVarExp
@@ -562,7 +491,7 @@ ArrayLiteralExp createBlockDuplicatedArrayLiteral(UnionExp* pue, Loc loc, Type t
 
     // Buzilla 15681
     const tb = elem.type.toBasetype();
-    const mustCopy = tb.ty == Tstruct || tb.ty == Tsarray;
+    const mustCopy = tb.ty == Tstruct || tb.ty == Tsarray || tb.ty == Tvector;
 
     auto elements = new Expressions(dim);
     foreach (i, ref el; *elements)
@@ -660,8 +589,8 @@ bool isSafePointerCast(Type srcPointee, Type destPointee)
     if (srcPointee.constConv(destPointee))
         return true;
 
-    // It's ok to cast from/to shared because CTFE is single threaded anyways
-    if (srcPointee.unSharedOf() == destPointee.unSharedOf())
+    // It's OK if only the qualifiers differ, writing to const data is still an error
+    if (srcPointee.immutableOf() == destPointee.immutableOf())
         return true;
 
     // It's OK if function pointers differ only in safe/pure/nothrow
@@ -983,7 +912,7 @@ int comparePointers(EXP op, Expression agg1, dinteger_t ofs1, Expression agg2, d
 // floating point -> integer or integer -> floating point
 bool isFloatIntPaint(Type to, Type from)
 {
-    return from.size() == to.size() && (from.isIntegral() && to.isFloating() || from.isFloating() && to.isIntegral());
+    return from.size() == to.size() && (from.isIntegral() && to.isReal() || from.isReal() && to.isIntegral());
 }
 
 // Reinterpret float/int value 'fromVal' as a float/integer of type 'to'.
@@ -1015,67 +944,6 @@ bool isCtfeComparable(Expression e)
         return false;
     }
     return true;
-}
-
-/// Map EXP comparison ops
-private bool numCmp(N)(EXP op, N n1, N n2) nothrow
-{
-    switch (op)
-    {
-    case EXP.lessThan:
-        return n1 < n2;
-    case EXP.lessOrEqual:
-        return n1 <= n2;
-    case EXP.greaterThan:
-        return n1 > n2;
-    case EXP.greaterOrEqual:
-        return n1 >= n2;
-
-    default:
-        assert(0);
-    }
-}
-
-/// Returns cmp OP 0; where OP is ==, !=, <, >=, etc. Result is 0 or 1
-bool specificCmp(EXP op, int rawCmp) @safe nothrow
-{
-    return numCmp!int(op, rawCmp, 0);
-}
-
-/// Returns e1 OP e2; where OP is ==, !=, <, >=, etc. Result is 0 or 1
-bool intUnsignedCmp(EXP op, dinteger_t n1, dinteger_t n2) @safe nothrow
-{
-    return numCmp!dinteger_t(op, n1, n2);
-}
-
-/// Returns e1 OP e2; where OP is ==, !=, <, >=, etc. Result is 0 or 1
-bool intSignedCmp(EXP op, sinteger_t n1, sinteger_t n2) @safe nothrow
-{
-    return numCmp!sinteger_t(op, n1, n2);
-}
-
-/// Returns e1 OP e2; where OP is ==, !=, <, >=, etc. Result is 0 or 1
-bool realCmp(EXP op, real_t r1, real_t r2) @safe nothrow
-{
-    // Don't rely on compiler, handle NAN arguments separately
-    if (CTFloat.isNaN(r1) || CTFloat.isNaN(r2)) // if unordered
-    {
-        switch (op)
-        {
-        case EXP.lessThan:
-        case EXP.lessOrEqual:
-        case EXP.greaterThan:
-        case EXP.greaterOrEqual:
-            return false;
-
-        default:
-            assert(0);
-        }
-    }
-    else
-    {
-        return numCmp!real_t(op, r1, r2);
-    }
 }
 
 /* Conceptually the same as memcmp(e1, e2).
@@ -1233,14 +1101,7 @@ private int ctfeRawCmp(Loc loc, Expression e1, Expression e2, bool identity = fa
         dinteger_t ofs1, ofs2;
         Expression agg1 = getAggregateFromPointer(e1, &ofs1);
         Expression agg2 = getAggregateFromPointer(e2, &ofs2);
-        if ((agg1 == agg2) ||
-            (agg1.op == EXP.variable && agg2.op == EXP.variable && agg1.isVarExp().var == agg2.isVarExp().var) ||
-            (agg1.op == EXP.symbolOffset && agg2.op == EXP.symbolOffset && agg1.isSymOffExp().var == agg2.isSymOffExp().var))
-        {
-            if (ofs1 == ofs2)
-                return 0;
-        }
-        return 1;
+        return !comparePointers(EXP.equal, agg1, ofs1, agg2, ofs2);
     }
     if (e1.type.ty == Tdelegate && e2.type.ty == Tdelegate)
     {
@@ -1746,34 +1607,6 @@ void assignInPlace(Expression dest, Expression src)
     }
 }
 
-// Given an AA literal aae,  set aae[index] = newval and return newval.
-Expression assignAssocArrayElement(Loc loc, AssocArrayLiteralExp aae, Expression index, Expression newval)
-{
-    /* Create new associative array literal reflecting updated key/value
-     */
-    Expressions* keysx = aae.keys;
-    Expressions* valuesx = aae.values;
-    int updated = 0;
-    for (size_t j = valuesx.length; j;)
-    {
-        j--;
-        Expression ekey = (*aae.keys)[j];
-        int eq = ctfeEqual(loc, EXP.equal, ekey, index);
-        if (eq)
-        {
-            (*valuesx)[j] = newval;
-            updated = 1;
-        }
-    }
-    if (!updated)
-    {
-        // Append index/newval to keysx[]/valuesx[]
-        valuesx.push(newval);
-        keysx.push(index);
-    }
-    return newval;
-}
-
 /// Given array literal oldval of type ArrayLiteralExp or StringExp, of length
 /// oldlen, change its length to newlen. If the newlen is longer than oldlen,
 /// all new elements will be set to the default initializer for the element type.
@@ -1837,7 +1670,7 @@ Expression changeArrayLiteralLength(UnionExp* pue, Loc loc, TypeArray arrayType,
                 (*elements)[i] = ae[indxlo + i];
             }
         }
-        if (elemType.ty == Tstruct || elemType.ty == Tsarray)
+        if (elemType.ty == Tstruct || elemType.ty == Tsarray || elemType.ty == Tvector)
         {
             /* If it is an aggregate literal representing a value type,
              * we need to create a unique copy for each element
@@ -2105,6 +1938,7 @@ void showCtfeExpr(Expression e, int level = 0)
 UnionExp voidInitLiteral(Type t, VarDeclaration var)
 {
     UnionExp ue;
+    t = t.toBasetype();
     if (auto tsa = t.isTypeSArray())
     {
         Expression elem = voidInitLiteral(tsa.next, var).copy();

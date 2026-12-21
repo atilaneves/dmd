@@ -33,6 +33,7 @@ import dmd.backend.cg : datafl;
 import dmd.backend.code;
 import dmd.backend.x86.code_x86;
 import dmd.backend.codebuilder;
+import dmd.backend.debugprint : fl_str, oper_str, tym_str;
 import dmd.backend.divcoeff : choose_multiplier, udiv_coefficients;
 import dmd.backend.mem;
 import dmd.backend.el;
@@ -364,8 +365,16 @@ void cdeq(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
     targ_int postinc;
 
     //printf("cdeq(e = %p, pretregs = %s)\n", e, regm_str(pretregs));
+    //elem_print(e);
     elem* e1 = e.E1;
     elem* e2 = e.E2;
+
+    if (0 && e.Ety & (mTYxmmgpr | mTYgprxmm))
+    {
+        assert(!pretregs);
+        e.Ety = e.E1.Ety = e.E2.Ety = TYucent;
+    }
+
     int e2oper = e2.Eoper;
     tym_t tyml = tybasic(e1.Ety);              // type of lvalue
     regm_t retregs = pretregs;
@@ -3594,7 +3603,25 @@ void cdshtlng(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
     //printf("cdshtlng(e = %p, pretregs = %s)\n", e, regm_str(pretregs));
     int e1comsub = e.E1.Ecount;
     ubyte op = e.Eoper;
-    if ((pretregs & (ALLREGS | mBP)) == 0)    // if don't need result in regs
+    if (I64 && pretregs == mPSW)
+    {
+        retregs = ALLREGS;
+        codelem(cg,cdb,e.E1,retregs,false);
+        fixresult(cg,cdb,e,retregs,pretregs);
+        return;
+    }
+    if (I32 && pretregs == mPSW)
+    {
+        retregs = ALLREGS;
+        if (tysize(e.E1.Ety) == 1)
+            retregs = BYTEREGS;
+        codelem(cg,cdb,e.E1,retregs,false);
+        fixresult(cg,cdb,e.E1,retregs,pretregs); // e.E1 is ok because fixresult() won't
+                                                 // try to cssave it again because it is for
+                                                 // mPSW only
+        return;
+    }
+    else if ((pretregs & (ALLREGS | mBP)) == 0)    // if don't need result in regs
     {
         codelem(cg,cdb,e.E1,pretregs,false);     // then conversion isn't necessary
         return;
@@ -3873,6 +3900,8 @@ void cdbyteint(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
     codelem(cg,cdb1,e1,retregs,false);
     code* c1 = cdb1.finish();
     cdb.append(cdb1);
+
+    getregs(cdb,retregs);
     reg_t reg = findreg(retregs);
     code* c;
     if (!c1)
@@ -3916,7 +3945,7 @@ void cdbyteint(ref CGstate cg, ref CodeBuilder cdb,elem* e,ref regm_t pretregs)
             }
         }
     }
-    getregs(cdb,retregs);
+
     fixresult(cg,cdb,e,retregs,pretregs);
 }
 

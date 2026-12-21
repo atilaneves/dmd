@@ -26,8 +26,8 @@ static if (__traits(compiles, int4))
 {
     enum int4 D = [1,2,3,4];
     enum int4 E = [1,2,3,4];
-    enum int4 F = D * E;
-    static assert(F.array == [1, 4, 9, 16]);
+    enum int4 F = D + E;
+    static assert(F.array == [2, 4, 6, 8]);
 }
 
 // https://github.com/dlang/dmd/issues/20114

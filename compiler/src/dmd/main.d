@@ -815,9 +815,13 @@ private int tryMain(const(char)[][] argv, out Param params)
         ObjcGlue_initialize();
         timeTraceBeginEvent(TimeTraceEventType.codegenGlobal);
         scope (exit) timeTraceEndEvent(TimeTraceEventType.codegenGlobal);
-        generateCodeAndWrite(modules[], libmodules[], params.libname, params.objdir,
-                            driverParams.lib, params.obj, driverParams.oneobj, params.multiobj,
-                            params.v.verbose);
+
+        if (!generateCodeAndWrite(modules[], libmodules[], params.libname, params.objdir,
+            driverParams.lib, params.obj, driverParams.oneobj, params.multiobj,
+            params.v.verbose))
+        {
+            fatal();
+        }
     }
 
     backend_term();
@@ -889,7 +893,7 @@ private int tryMain(const(char)[][] argv, out Param params)
         else if (!File.write(fileName, buf[]))
         {
             eSink.error(Loc.initial,
-                "Error writing -ftime-trace profile: could not open '%*.s'",
+                "Error writing -ftime-trace profile: could not open '%.*s'",
                 cast(int) fileName.length, fileName.ptr);
         }
 

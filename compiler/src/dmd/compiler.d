@@ -15,7 +15,7 @@ import core.stdc.string;
 
 import dmd.astenums;
 import dmd.arraytypes;
-import dmd.ctfeexpr;
+import dmd.constfold : UnionExp, emplaceExp;
 import dmd.dmodule;
 import dmd.expression;
 import dmd.expressionsem : toInteger, toReal;
@@ -65,10 +65,11 @@ extern (C++) struct Compiler
 
         assert(e.type.size() == type.size());
 
-        switch (e.type.ty)
+        switch (e.type.toBasetype().ty)
         {
         case Tint32:
         case Tuns32:
+        case Tdchar:
             u.int32value = cast(int) e.toInteger();
             break;
         case Tint64:
@@ -89,10 +90,11 @@ extern (C++) struct Compiler
         }
 
         real_t r = void;
-        switch (type.ty)
+        switch (type.toBasetype().ty)
         {
         case Tint32:
         case Tuns32:
+        case Tdchar:
             emplaceExp!(IntegerExp)(pue, e.loc, u.int32value, type);
             break;
 

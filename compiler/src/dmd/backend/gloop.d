@@ -1504,7 +1504,7 @@ private void movelis(ref GlobalOptimizer go, elem* n, block* b, ref Loop l, ref 
     tym_t ty;
 
 Lnextlis:
-    //if (isLI(n)) { printf("movelis(B%d, ", b.Bdfoidx); WReqn(n); printf(")\n"); }
+    //if (isLI(n)) { printf("movelis(dom %x B%d, ", pdomexit, b.Bdfoidx); WReqn(n); printf(")\n"); }
     assert(n);
     elem_debug(n);
     const op = n.Eoper;
@@ -1629,6 +1629,35 @@ Lnextlis:
                         break;
                     }
                 }
+
+                // Do not move expressions that could seg fault
+                static bool divByZero(elem* e)
+                {
+                    while (1)
+                    {
+                        if (OTbinary(e.Eoper))
+                        {
+                            switch (e.Eoper)
+                            {
+                                case OPdiv:
+                                case OPmod:
+                                case OPremquo:
+                                    return true;        // possible divide by zero
+                                default:
+                                    break;
+                            }
+                            if (divByZero(e.E2))
+                                return true;
+                            e = e.E1;
+                        }
+                        else if (OTunary(e.Eoper))
+                            e = e.E1;
+                        else
+                            return false;
+                    }
+                }
+                if (divByZero(n))
+                    return;
 
                 // move assignment elem to preheader
                 if (debugc) printf("Moved LI assignment ");
@@ -1922,7 +1951,6 @@ private void newfamlist(famlist* fl, tym_t ty)
             break;
 
         case TYbool:
-        case TYchar:
         case TYschar:
         case TYuchar:
             c.Vchar = 1;
@@ -1930,7 +1958,6 @@ private void newfamlist(famlist* fl, tym_t ty)
 
         case TYshort:
         case TYushort:
-        case TYwchar_t:             // BUG: what about 4 byte wchar_t's?
             c.Vshort = 1;
             break;
 
@@ -2907,7 +2934,7 @@ private void elimbasivs(ref GlobalOptimizer go, ref BlockOpt bo, ref Loop l)
             }
 
             elem* refE2 = el_copytree(ref_.E2);
-            int refEoper = ref_.Eoper;
+            OPER refEoper = ref_.Eoper;
 
             /* if c1 < 0 and relop is < <= > >=
                then adjust relop as if both sides were multiplied
@@ -3240,7 +3267,6 @@ private bool flcmp(const ref famlist f1, const ref famlist f2)
     {
         switch (tybasic(ty))
         {   case TYbool:
-            case TYchar:
             case TYschar:
             case TYuchar:
                 if (t2.Vuchar == 1 ||
@@ -3250,7 +3276,6 @@ private bool flcmp(const ref famlist f1, const ref famlist f2)
 
             case TYshort:
             case TYushort:
-            case TYwchar_t:     // BUG: what about 4 byte wchar_t's?
             case_short:
                 if (t2.Vshort == 1 ||
                     t1.Vshort != 1 && f2.c2.Vshort == 0)

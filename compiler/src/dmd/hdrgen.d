@@ -41,6 +41,7 @@ import dmd.mtype;
 import dmd.nspace;
 import dmd.optimize;
 import dmd.parse;
+import dmd.root.array;
 import dmd.root.complex;
 import dmd.root.ctfloat;
 import dmd.common.outbuffer;
@@ -74,6 +75,7 @@ struct HdrGenState
 
     bool declstring; // set while declaring alias for string,wstring or dstring
     EnumDeclaration inEnumDecl;
+    Array!FuncLiteralDeclaration funcLiterals; /// function literals currently being printed
 }
 
 enum TEST_EMIT_ALL = 0;
@@ -1046,6 +1048,12 @@ private final class DsymbolPrettyPrintVisitor : Visitor
 
     void visitEnumMember(EnumMember em)
     {
+        if (em.userAttribDecl)
+        {
+            buf.put("@(");
+            argsToBuffer(em.userAttribDecl.atts, *buf, *hgs);
+            buf.put(") ");
+        }
         if (em.type)
             typeToBuffer(em.type, em.ident, *buf, *hgs);
         else
@@ -1114,9 +1122,11 @@ private final class DsymbolPrettyPrintVisitor : Visitor
             buf.writenl();
             return;
         }
-        if (d.decl.length == 0 || (hgs.hdrgen && d.decl.length == 1 && (*d.decl)[0].isUnitTestDeclaration()))
+        if (d.decl.length == 0 || (hgs.hdrgen && d.decl.length == 1 &&
+            ((*d.decl)[0].isUnitTestDeclaration() || (*d.decl)[0].isInvariantDeclaration())))
         {
             // hack for https://issues.dlang.org/show_bug.cgi?id=8081
+            // and https://github.com/dlang/dmd/issues/24492: these aren't printed in headers
             if (hasSTC) buf.put(' ');
             buf.put("{}");
         }
@@ -1177,6 +1187,14 @@ private final class DsymbolPrettyPrintVisitor : Visitor
         }
         buf.put("extern (C++, ");
         buf.put(s);
+        buf.put(") ");
+        visitAttribDeclaration(d);
+    }
+
+    void visitCPPNamespaceDeclaration(CPPNamespaceDeclaration d)
+    {
+        buf.put("extern (C++, ");
+        d.exp.expressionToBuffer(*buf, *hgs);
         buf.put(") ");
         visitAttribDeclaration(d);
     }
@@ -1513,7 +1531,7 @@ private final class DsymbolPrettyPrintVisitor : Visitor
         if (FuncDeclaration fd = onemember.isFuncDeclaration())
         {
             assert(fd.type);
-            if (stcToBuffer(*buf, fd.storage_class))
+            if (stcToBuffer(*buf, fd.storage_class & ~(STC.scope_ | STC.return_ | STC.returnScope | STC.returnRef)))
                 buf.put(' ');
             functionToBufferFull(cast(TypeFunction)fd.type, *buf, d.ident, *hgs, d);
             visitTemplateConstraint(d.constraint);
@@ -1587,12 +1605,16 @@ private final class DsymbolPrettyPrintVisitor : Visitor
             if (onemember && onemember.isFuncDeclaration())
                 buf.put("foo ");
         }
-        if ((hgs.hdrgen || hgs.fullDump) && visitEponymousMember(d))
+        if (!d.ismixin && (hgs.hdrgen || hgs.fullDump) && visitEponymousMember(d))
             return;
         if (hgs.ddoc)
             buf.put(d.kind());
         else
+        {
+            if (d.ismixin)
+                buf.put("mixin ");
             buf.put("template");
+        }
         buf.put(' ');
         buf.put(d.ident.toString());
         buf.put('(');
@@ -1618,17 +1640,11 @@ private final class DsymbolPrettyPrintVisitor : Visitor
 
     void visitTemplateInstance(TemplateInstance ti)
     {
-        if (hgs.fullDump)
+        if (hgs.fullDump && ti.inst is ti)
         {
-            // skip instances that are not code generated, and what they instantiated
-            for (auto t = ti; t; t = t.tinst)
-            {
-                if (auto fd = t.aliasdecl ? t.aliasdecl.isFuncDeclaration() : null)
-                {
-                    if (fd.skipCodegen)
-                        return;
-                }
-            }
+            import dmd.templatesem : needsCodegen;
+            if (!needsCodegen(ti))
+                return;
         }
         buf.put(ti.name.toChars());
         tiargsToBuffer(ti, *buf, *hgs);
@@ -1904,6 +1920,14 @@ private final class DsymbolPrettyPrintVisitor : Visitor
             buf.put("__error");
             return;
         }
+        if (hgs.funcLiterals.contains(f)) // recursive lambda
+        {
+            buf.put(f.ident.toString());
+            return;
+        }
+        hgs.funcLiterals.push(f);
+        scope (exit) hgs.funcLiterals.pop();
+
         if (f.tok != TOK.reserved && !hgs.errorMsg)
         {
             buf.put(f.kind());
@@ -1961,7 +1985,7 @@ private final class DsymbolPrettyPrintVisitor : Visitor
         if (d.isSharedStaticCtorDeclaration())
             buf.put("shared ");
         buf.put("static this()");
-        if (hgs.hdrgen && !hgs.tpltMember)
+        if (hgs.hdrgen && !hgs.tpltMember && !hgs.insideFuncBody)
         {
             buf.put(';');
             buf.writenl();
@@ -1977,7 +2001,7 @@ private final class DsymbolPrettyPrintVisitor : Visitor
         if (d.isSharedStaticDtorDeclaration())
             buf.put("shared ");
         buf.put("static ~this()");
-        if (hgs.hdrgen && !hgs.tpltMember)
+        if (hgs.hdrgen && !hgs.tpltMember && !hgs.insideFuncBody)
         {
             buf.put(';');
             buf.writenl();
@@ -2055,6 +2079,7 @@ private final class DsymbolPrettyPrintVisitor : Visitor
     void visit(DeprecatedDeclaration d)    { visitDeprecatedDeclaration(d); }
     void visit(LinkDeclaration d)          { visitLinkDeclaration(d); }
     void visit(CPPMangleDeclaration d)     { visitCPPMangleDeclaration(d); }
+    void visit(CPPNamespaceDeclaration d)  { visitCPPNamespaceDeclaration(d); }
     void visit(VisibilityDeclaration d)    { visitVisibilityDeclaration(d); }
     void visit(AlignDeclaration d)         { visitAlignDeclaration(d); }
     void visit(AnonDeclaration d)          { visitAnonDeclaration(d); }
@@ -3782,11 +3807,12 @@ private void parameterToBuffer(Parameter p, ref OutBuffer buf, ref HdrGenState h
     {
         buf.put('@');
 
-        bool isAnonymous = p.userAttribDecl.atts.length > 0 && !(*p.userAttribDecl.atts)[0].isCallExp();
+        auto atts = p.userAttribDecl.atts;
+        bool isAnonymous = atts.length != 1 || !(*atts)[0].isCallExp();
         if (isAnonymous)
             buf.put('(');
 
-        argsToBuffer(p.userAttribDecl.atts, buf, hgs);
+        argsToBuffer(atts, buf, hgs);
 
         if (isAnonymous)
             buf.put(')');

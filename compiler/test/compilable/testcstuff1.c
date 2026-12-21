@@ -226,6 +226,10 @@ _Static_assert(u'ab' == 0x62, "ok");
 _Static_assert(U'a' == 0x61, "ok");
 _Static_assert(U'a' - 500 > 0, "ok");
 _Static_assert(u'\u1234' == 0x1234, "ok");
+// https://github.com/dlang/dmd/issues/24514
+_Static_assert(u'\x0384' == 0x384, "ok");
+_Static_assert(u"\x0384\xFF"[0] == 0x384 && u"\x0384\xFF"[1] == 0xFF, "ok");
+_Static_assert(U"\x80"[0] == 0x80, "ok");
 _Static_assert(L'\u1234' == 0x1234, "ok");
 
 /********************************/
@@ -533,9 +537,59 @@ int testregisterptr()
 
 /********************************/
 
+// https://github.com/dlang/dmd/issues/23231
+// C23 6.8.2: a label may prefix a declaration, not only a statement
+int testlabeldecl(void)
+{
+    label: int x = 42;
+    return x;
+}
+
+// C23 6.8.3: a label may be the last block-item before `}`
+int testtrailinglabel(void)
+{
+    int r = 1;
+    goto end;
+    r = 99;
+    end:
+}
+
+// C23 6.8.2: label before a declaration, and a trailing label, in a switch
+int testswitchlabel(int x)
+{
+    switch (x)
+    {
+        case 1:
+            int y = 7;
+            return y;
+        default:
+    }
+    return -1;
+}
+
+// stacked labels before a declaration
+int teststackedlabel(void)
+{
+    goto a;
+    return -1;
+    a: b: return 55;
+}
+
+/********************************/
+
 int printf(const char*, ...);
 
 int main()
 {
     printf("hello world\n");
 }
+
+/***************************************************/
+// https://github.com/dlang/dmd/issues/21482
+
+typedef struct { int x; } S21482[1];
+
+int test21482a(const S21482 p[]) { return p[1][0].x; }
+int test21482b(S21482 p[static 2]) { return p[1][0].x; }
+S21482 test21482c[] = { {{1}}, {{2}} };
+_Static_assert(sizeof(test21482c) == 2 * sizeof(int), "");

@@ -33,11 +33,9 @@ alias tym_t = uint;
 enum
 {
     TYbool              = 0,
-    TYchar              = 1,
     TYschar             = 2,    // signed char
     TYuchar             = 3,    // unsigned char
     TYshort             = 6,
-    TYwchar_t           = 7,
     TYushort            = 8,    // unsigned short
     TYenum              = 9,    // enumeration value
     TYint               = 0xA,
@@ -201,6 +199,7 @@ enum
 pure
 tym_t tybasic(tym_t ty) { return ty & mTYbasic; }
 
+private
 enum
 {
     TYFLptr         = 1,
@@ -208,10 +207,8 @@ enum
     TYFLintegral    = 4,
     TYFLcomplex     = 8,
     TYFLimaginary   = 0x10,
-    TYFLuns         = 0x20,
     TYFLfv          = 0x80,       // TYfptr || TYvptr
 
-    TYFLpascal      = 0x200,      // callee cleans up stack
     TYFLrevparam    = 0x400,      // function parameters are reversed
     TYFLnullptr     = 0x800,
     TYFLshort       = 0x1000,
@@ -221,6 +218,12 @@ enum
     TYFLsimd        = 0x20000,    // SIMD vector type
     TYFLfarfunc     = 0x100,      // __far functions (for segmented architectures)
     TYFLxmmreg      = 0x10000,    // can be put in XMM register
+}
+
+enum
+{
+    TYFLuns         = 0x20,
+    TYFLpascal      = 0x200,      // callee cleans up stack
 }
 
 // Give size of type
@@ -255,6 +258,9 @@ uint tycomplex(tym_t ty) { return tytab[ty & 0xFF] & TYFLcomplex; }
 
 @trusted
 uint tyreal(tym_t ty) { return tytab[ty & 0xFF] & TYFLreal; }
+
+@trusted
+uint tyRealOrImaginary(tym_t ty) { return tytab[ty & 0xFF] & (TYFLreal | TYFLimaginary); }
 
 // Fits into 64 bit register
 @trusted
@@ -381,7 +387,6 @@ __gshared const(char)*[TYMAX] tystring =
 () {
     const(char)*[TYMAX] ret = [
         TYbool    : "bool",
-        TYchar    : "char",
         TYshort   : "short",
 
         TYenum    : "enum",
@@ -446,7 +451,6 @@ __gshared const(char)*[TYMAX] tystring =
 
         TYschar     : "byte",
         TYuchar     : "ubyte",
-        TYwchar_t   : "wchar",
 
         TYnullptr   : "typeof(null)",
 
@@ -502,7 +506,6 @@ private enum tytouns_init =
         tym_t tym;
         switch (ty)
         {
-            case TYchar:      tym = TYuchar;    break;
             case TYschar:     tym = TYuchar;    break;
             case TYshort:     tym = TYushort;   break;
             case TYushort:    tym = TYushort;   break;
@@ -545,13 +548,12 @@ private enum _tyrelax_init = (){
         tym_t tym;
         switch (ty)
         {
-            case TYbool:      tym = TYchar;  break;
-            case TYschar:     tym = TYchar;  break;
-            case TYuchar:     tym = TYchar;  break;
+            case TYbool:      tym = TYuchar;  break;
+            case TYschar:     tym = TYuchar;  break;
+            case TYuchar:     tym = TYuchar;  break;
 
             case TYshort:     tym = TYint;   break;
             case TYushort:    tym = TYint;   break;
-            case TYwchar_t:   tym = TYint;   break;
 
             case TYenum:      tym = TYint;   break;
             case TYuint:      tym = TYint;   break;
@@ -580,7 +582,6 @@ private enum tyequiv_init =
         tym_t tym;
         switch (ty)
         {
-            case TYchar:      tym = TYschar;  break;    // chars are signed by default
             case TYint:       tym = TYshort;  break;    // adjusted in util_set32()
             case TYuint:      tym = TYushort; break;    // adjusted in util_set32()
 
@@ -599,11 +600,9 @@ import dmd.backend.cdef : CHARSIZE,SHORTSIZE,WCHARSIZE,LONGSIZE,LLONGSIZE,CENTSI
 __gshared byte[256] _tysize =
 [
     TYbool    : 1,
-    TYchar    : 1,
     TYschar   : 1,
     TYuchar   : 1,
     TYshort   : SHORTSIZE,
-    TYwchar_t : 2,
     TYushort  : SHORTSIZE,
 
     TYenum    : -1,
@@ -706,11 +705,9 @@ enum SET_ALIGN = -1;
 __gshared byte[256] _tyalignsize =
 [
     TYbool    : 1,
-    TYchar    : 1,
     TYschar   : 1,
     TYuchar   : 1,
     TYshort   : SHORTSIZE,
-    TYwchar_t : 2,
     TYushort  : SHORTSIZE,
 
     TYenum    : -1,
@@ -819,8 +816,8 @@ static immutable TXreal       = [ TYfloat,TYdouble,TYreal,
                    ];
 static immutable TXimaginary  = [ TYifloat,TYidouble,TYireal, ];
 static immutable TXcomplex    = [ TYcfloat,TYcdouble,TYcreal, ];
-static immutable TXintegral   = [ TYbool,TYchar,TYschar,TYuchar,TYshort,
-                     TYwchar_t,TYushort,TYenum,TYint,TYuint,
+static immutable TXintegral   = [ TYbool,TYschar,TYuchar,TYshort,
+                     TYushort,TYenum,TYint,TYuint,
                      TYlong,TYulong,TYllong,TYullong,TYdchar,
                      TYschar16,TYuchar16,TYshort8,TYushort8,
                      TYlong4,TYulong4,TYllong2,TYullong2,
@@ -835,7 +832,6 @@ static immutable TXfunc       = [ TYnfunc,TYnpfunc,TYnsfunc,TYifunc,TYmfunc,TYjf
 static immutable TXref_nflat  = [ TYfref ];
 static immutable TXfunc_nflat = [ TYffunc,TYfpfunc,TYf16func,TYfsfunc,TYnsysfunc,TYfsysfunc, ];
 static immutable TXuns        = [ TYuchar,TYushort,TYuint,TYulong,
-                     TYwchar_t,
                      TYuchar16,TYushort8,TYulong4,TYullong2,
                      TYdchar,TYullong,TYucent ];
 static immutable TXnullptr    = [ TYnullptr ];
@@ -845,8 +841,8 @@ static immutable TXpasfunc    = [ TYnpfunc,TYnsfunc,TYmfunc,TYjfunc ];
 static immutable TXpasfunc_nf = [ TYfpfunc,TYf16func,TYfsfunc, ];
 static immutable TXrevfunc    = [ TYnpfunc,TYjfunc ];
 static immutable TXrevfunc_nf = [ TYfpfunc,TYf16func, ];
-static immutable TXshort      = [ TYbool,TYchar,TYschar,TYuchar,TYshort,
-                      TYwchar_t,TYushort ];
+static immutable TXshort      = [ TYbool,TYschar,TYuchar,TYshort,
+                      TYushort ];
 static immutable TXaggregate  = [ TYstruct,TYarray ];
 static immutable TXxmmreg     = [
                      TYfloat,TYdouble,TYifloat,TYidouble,
