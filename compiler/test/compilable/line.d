@@ -26,3 +26,12 @@ static assert(__FILE_FULL_PATH__[$ - 9 .. $] == "newfile.d");
 static assert(__LINE__ == 201);
 static assert(__FILE__ == "newfile.d");
 static assert(__FILE_FULL_PATH__[$ - 9 .. $] == "newfile.d");
+
+unittest
+{
+#line 300 "skipped.d"
+    #(
+}
+
+static assert(__LINE__ == 303);
+static assert(__FILE__ == "skipped.d");
