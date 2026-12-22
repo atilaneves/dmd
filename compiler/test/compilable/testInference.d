@@ -836,3 +836,18 @@ void test1() @nogc nothrow pure
     S1 s;
     S1 t = s;
 }
+
+/***************************************************/
+// https://github.com/dlang/dmd/issues/NNNNN
+
+struct SNNNNN
+{
+    this(ref SNNNNN) @system {}
+}
+
+void fNNNNN(SNNNNN) {}
+void fNNNNN(ref SNNNNN, int) @safe {}
+
+void gNNNNN()(ref SNNNNN s) { fNNNNN(s, 1); }
+
+@safe void hNNNNN(ref SNNNNN s) { gNNNNN(s); }
