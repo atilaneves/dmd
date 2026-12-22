@@ -192,6 +192,13 @@ bool isAlphaASCII(const dchar c)
         ( c >= 'A' && c <= 'Z'));
 }
 
+/// Is `c` in the range `' '` to `'~'`?
+pragma(inline, true)
+bool isPrintableASCII(const char c)
+{
+    return cast(ubyte)(c - ' ') < 0x7F - ' ';
+}
+
 extern(D) private:
 
 // originally from dmd.root.utf
