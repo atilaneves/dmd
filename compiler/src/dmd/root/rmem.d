@@ -186,7 +186,11 @@ extern (C++) struct Mem
 
 extern (C++) const __gshared Mem mem;
 
-enum CHUNK_SIZE = (256 * 4096 - 64);
+// several x86-64 huge pages (2 MB), so Linux THP can back a chunk
+enum CHUNK_SIZE = (8 * 1024 * 1024 - 64);
+
+// requests this big that do not fit in the chunk get their own malloc
+enum SEPARATE_MALLOC_SIZE = (1024 * 1024 - 64);
 
 enum DEFAULT_ALIGNMENT = 16;
 
@@ -206,7 +210,7 @@ private void* _allocmemoryNoFree(size_t m_size, size_t alignment, size_t prebyte
 
     prebytes = (prebytes + alignment - 1) & -alignment;
     m_size += prebytes;
-    if (m_size >= CHUNK_SIZE)
+    if (m_size >= SEPARATE_MALLOC_SIZE)
     {
         heapTotal += m_size;
         return Mem.check(malloc(m_size)) + prebytes;
