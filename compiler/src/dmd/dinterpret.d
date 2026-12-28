@@ -568,7 +568,8 @@ private Expression interpretFunction(UnionExp* pue, FuncDeclaration fd, InterSta
             /* Struct literals are passed by value, but we don't need to
              * copy them if they are passed as const
              */
-            if ((earg.op == EXP.structLiteral || ta.ty == Tsarray || ta.ty == Tvector) && !(fparam.storageClass & (STC.const_ | STC.immutable_)))
+            if ((earg.op == EXP.structLiteral || ta.ty == Tsarray || ta.ty == Tvector) &&
+                !earg.isThrownExceptionExp() && !(fparam.storageClass & (STC.const_ | STC.immutable_)))
                 earg = copyLiteral(earg).copy();
         }
         if (auto tee = earg.isThrownExceptionExp())
@@ -830,6 +831,29 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         return false;
     }
 
+    // Whether `s` is skipped while looking for the goto target `istate.start`
+    bool skipped(Statement s)
+    {
+        if (!istate.start)
+            return false;
+        if (istate.start != s)
+            return true;
+        istate.start = null;
+        return false;
+    }
+
+    // If break/continue `e` is for a statement enclosing `s`, make it the result
+    bool jumpsOut(Expression e, Statement s)
+    {
+        if (istate.gotoTarget && istate.gotoTarget != s)
+        {
+            result = e;
+            return true;
+        }
+        istate.gotoTarget = null;
+        return false;
+    }
+
     /******************************** Statement ***************************/
 
     void visitDefaultCase(Statement s)
@@ -838,12 +862,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("%s Statement::interpret() %s\n", s.loc.toChars(), s.toChars());
         }
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
 
         eSink.error(s.loc, "statement `%s` cannot be interpreted at compile time", s.toErrMsg());
         result = CTFEExp.cantexp;
@@ -855,12 +875,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("%s ExpStatement::interpret(%s)\n", s.loc.toChars(), s.exp ? s.exp.toChars() : "");
         }
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
         if (s.exp && s.exp.hasCode)
             incUsageCtfe(istate, s.loc);
 
@@ -922,23 +938,13 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
                 return;
             if (e.op == EXP.break_)
             {
-                if (istate.gotoTarget && istate.gotoTarget != s)
-                {
-                    result = e; // break at a higher level
-                    return;
-                }
-                istate.gotoTarget = null;
-                result = null;
+                jumpsOut(e, s);
                 return;
             }
             if (e.op == EXP.continue_)
             {
-                if (istate.gotoTarget && istate.gotoTarget != s)
-                {
-                    result = e; // continue at a higher level
+                if (jumpsOut(e, s))
                     return;
-                }
-                istate.gotoTarget = null;
                 continue;
             }
 
@@ -1002,12 +1008,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("%s ReturnStatement::interpret(%s)\n", s.loc.toChars(), s.exp ? s.exp.toChars() : "");
         }
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
 
         if (!s.exp)
         {
@@ -1075,12 +1077,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
             printf("%s BreakStatement::interpret()\n", s.loc.toChars());
         }
         incUsageCtfe(istate, s.loc);
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
 
         istate.gotoTarget = findGotoTarget(istate, s.ident);
         result = CTFEExp.breakexp;
@@ -1093,12 +1091,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
             printf("%s ContinueStatement::interpret()\n", s.loc.toChars());
         }
         incUsageCtfe(istate, s.loc);
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
 
         istate.gotoTarget = findGotoTarget(istate, s.ident);
         result = CTFEExp.continueexp;
@@ -1133,22 +1127,14 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
                 return;
             if (e && e.op == EXP.break_)
             {
-                if (istate.gotoTarget && istate.gotoTarget != s)
-                {
-                    result = e; // break at a higher level
+                if (jumpsOut(e, s))
                     return;
-                }
-                istate.gotoTarget = null;
                 break;
             }
             if (e && e.op == EXP.continue_)
             {
-                if (istate.gotoTarget && istate.gotoTarget != s)
-                {
-                    result = e; // continue at a higher level
+                if (jumpsOut(e, s))
                     return;
-                }
-                istate.gotoTarget = null;
                 e = null;
             }
             if (e)
@@ -1212,22 +1198,14 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
                 return;
             if (e && e.op == EXP.break_)
             {
-                if (istate.gotoTarget && istate.gotoTarget != s)
-                {
-                    result = e; // break at a higher level
+                if (jumpsOut(e, s))
                     return;
-                }
-                istate.gotoTarget = null;
                 break;
             }
             if (e && e.op == EXP.continue_)
             {
-                if (istate.gotoTarget && istate.gotoTarget != s)
-                {
-                    result = e; // continue at a higher level
+                if (jumpsOut(e, s))
                     return;
-                }
-                istate.gotoTarget = null;
                 e = null;
             }
             if (e)
@@ -1274,12 +1252,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
                 return;
             if (e && e.op == EXP.break_)
             {
-                if (istate.gotoTarget && istate.gotoTarget != s)
-                {
-                    result = e; // break at a higher level
+                if (jumpsOut(e, s))
                     return;
-                }
-                istate.gotoTarget = null;
                 e = null;
             }
             result = e;
@@ -1325,12 +1299,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         assert(!istate.start); // jump must not fail
         if (e && e.op == EXP.break_)
         {
-            if (istate.gotoTarget && istate.gotoTarget != s)
-            {
-                result = e; // break at a higher level
+            if (jumpsOut(e, s))
                 return;
-            }
-            istate.gotoTarget = null;
             e = null;
         }
         result = e;
@@ -1368,12 +1338,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("%s GotoStatement::interpret()\n", s.loc.toChars());
         }
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
         incUsageCtfe(istate, s.loc);
 
         assert(s.label && s.label.statement);
@@ -1387,12 +1353,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("%s GotoCaseStatement::interpret()\n", s.loc.toChars());
         }
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
         incUsageCtfe(istate, s.loc);
 
         assert(s.cs);
@@ -1406,12 +1368,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("%s GotoDefaultStatement::interpret()\n", s.loc.toChars());
         }
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
         incUsageCtfe(istate, s.loc);
 
         assert(s.sw && s.sw.sdefault);
@@ -1596,12 +1554,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("%s ThrowStatement::interpret()\n", s.loc.toChars());
         }
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
 
         interpretThrow(result, s.exp, s.loc, istate);
     }
@@ -1681,12 +1635,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("%s AsmStatement::interpret()\n", s.loc.toChars());
         }
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
         eSink.error(s.loc, "`asm` statements cannot be interpreted at compile time");
         result = CTFEExp.cantexp;
     }
@@ -1707,12 +1657,8 @@ Expression interpretStatement(UnionExp* pue, Statement s, InterState* istate)
         {
             printf("ImportStatement::interpret()\n");
         }
-        if (istate.start)
-        {
-            if (istate.start != s)
-                return;
-            istate.start = null;
-        }
+        if (skipped(s))
+            return;
     }
 
     if (!s)
@@ -2217,14 +2163,14 @@ public:
 
                 e = interpret(e, istate);
             }
-            else if (!(v.isDataseg() || v.storage_class & STC.manifest) && !v.isCTFE() && !istate)
+            else if (!istate && !(v.isDataseg() || v.storage_class & STC.manifest) && !v.isCTFE())
             {
                 eSink.error(loc, "variable `%s` cannot be read at compile time", v.toErrMsg());
                 return CTFEExp.cantexp;
             }
             else
             {
-                e = hasValue(v) ? getValue(v) : null;
+                e = v.ctfeAdrOnStack != VarDeclaration.AdrOnStackNone ? getValue(v) : null;
                 if (!e)
                 {
                     // Zero-length arrays don't have an initializer
@@ -2802,21 +2748,26 @@ public:
 
         /* Remove duplicate keys, the last one wins
          */
-        if (auto overridden = findOverriddenKeys(e.loc, keysx))
+        if (!e.keysUnique)
         {
-            auto newKeys = new Expressions();
-            auto newValues = new Expressions();
-            newKeys.reserve(keysx.length);
-            newValues.reserve(keysx.length);
-            foreach (i, ekey; *keysx)
+            if (auto overridden = findOverriddenKeys(e.loc, keysx))
             {
-                if (overridden[i])
-                    continue;
-                newKeys.push(ekey);
-                newValues.push((*valuesx)[i]);
+                auto newKeys = new Expressions();
+                auto newValues = new Expressions();
+                newKeys.reserve(keysx.length);
+                newValues.reserve(keysx.length);
+                foreach (i, ekey; *keysx)
+                {
+                    if (overridden[i])
+                        continue;
+                    newKeys.push(ekey);
+                    newValues.push((*valuesx)[i]);
+                }
+                keysx = newKeys;
+                valuesx = newValues;
             }
-            keysx = newKeys;
-            valuesx = newValues;
+            else
+                e.keysUnique = true;
         }
 
         if (keysx !is e.keys ||
@@ -2829,6 +2780,7 @@ public:
             aae.lowering = e.lowering;
             aae.loweringCtfe = e.loweringCtfe;
             aae.ownedByCtfe = OwnedBy.ctfe;
+            aae.keysUnique = true;
             result = aae;
         }
         else
@@ -3047,10 +2999,9 @@ public:
                 sd.fill(e.loc, *exps, false);
 
                 auto se = ctfeEmplaceExp!StructLiteralExp(e.loc, sd, exps, e.newtype);
-                se.origin = se;
                 se.type = e.newtype;
                 se.ownedByCtfe = OwnedBy.ctfe;
-                result = interpret(pue, se, istate);
+                result = se;
             }
             if (exceptionOrCant(result))
                 return;
@@ -3107,9 +3058,7 @@ public:
             }
             // Hack: we store a ClassDeclaration instead of a StructDeclaration.
             // We probably won't get away with this.
-//            auto se = new StructLiteralExp(e.loc, cast(StructDeclaration)cd, elems, e.newtype);
             auto se = ctfeEmplaceExp!StructLiteralExp(e.loc, cast(StructDeclaration)cd, elems, e.newtype);
-            se.origin = se;
             se.ownedByCtfe = OwnedBy.ctfe;
             Expression eref = ctfeEmplaceExp!ClassReferenceExp(e.loc, se, e.type);
             if (e.member)
@@ -3458,58 +3407,27 @@ public:
         }
     }
 
+    extern (D) private static immutable fp_t[EXP.max + 1] foldFunctions =
+    [
+        EXP.add: &Add, EXP.addAssign: &Add, EXP.plusPlus: &Add,
+        EXP.min: &Min, EXP.minAssign: &Min, EXP.minusMinus: &Min,
+        EXP.mul: &Mul, EXP.mulAssign: &Mul,
+        EXP.div: &Div, EXP.divAssign: &Div,
+        EXP.mod: &Mod, EXP.modAssign: &Mod,
+        EXP.leftShift: &Shl, EXP.leftShiftAssign: &Shl,
+        EXP.rightShift: &Shr, EXP.rightShiftAssign: &Shr,
+        EXP.unsignedRightShift: &Ushr, EXP.unsignedRightShiftAssign: &Ushr,
+        EXP.and: &And, EXP.andAssign: &And,
+        EXP.or: &Or, EXP.orAssign: &Or,
+        EXP.xor: &Xor, EXP.xorAssign: &Xor,
+        EXP.pow: &Pow, EXP.powAssign: &Pow,
+        EXP.concatenateAssign: &ctfeCat, EXP.concatenateElemAssign: &ctfeCat, EXP.concatenateDcharAssign: &ctfeCat,
+    ];
+
     override void visit(BinExp e)
     {
         switch (e.op)
         {
-        case EXP.add:
-            interpretCommon(e, &Add);
-            return;
-
-        case EXP.min:
-            interpretCommon(e, &Min);
-            return;
-
-        case EXP.mul:
-            interpretCommon(e, &Mul);
-            return;
-
-        case EXP.div:
-            interpretCommon(e, &Div);
-            return;
-
-        case EXP.mod:
-            interpretCommon(e, &Mod);
-            return;
-
-        case EXP.leftShift:
-            interpretCommon(e, &Shl);
-            return;
-
-        case EXP.rightShift:
-            interpretCommon(e, &Shr);
-            return;
-
-        case EXP.unsignedRightShift:
-            interpretCommon(e, &Ushr);
-            return;
-
-        case EXP.and:
-            interpretCommon(e, &And);
-            return;
-
-        case EXP.or:
-            interpretCommon(e, &Or);
-            return;
-
-        case EXP.xor:
-            interpretCommon(e, &Xor);
-            return;
-
-        case EXP.pow:
-            interpretCommon(e, &Pow);
-            return;
-
         case EXP.equal:
         case EXP.notEqual:
             if (auto lowering = e.isEqualExp().lowering)
@@ -3539,8 +3457,9 @@ public:
             return;
 
         default:
-            printf("be = '%s' %s at [%s]\n", EXPtoString(e.op).ptr, e.toChars(), e.loc.toChars());
-            assert(0);
+            assert(foldFunctions[e.op]);
+            interpretCommon(e, foldFunctions[e.op]);
+            return;
         }
     }
 
@@ -4126,7 +4045,7 @@ public:
             Type elemtype = oldval.type.nextOf();
             foreach (i, ref oldelem; *oldelems)
             {
-                Expression newelem = paintTypeOntoLiteral(elemtype, (*newelems)[i]);
+                Expression newelem = paintTypeOntoLiteral(elemtype, copyLiteral((*newelems)[i]).copy());
                 // https://issues.dlang.org/show_bug.cgi?id=9245
                 if (e.e2.isLvalue())
                 {
@@ -4214,33 +4133,8 @@ public:
         }
         else
         {
-            if (auto ale = e1.isArrayLiteralExp())
-            {
-                lowerbound = 0;
-                upperbound = ale.length;
-            }
-            else if (auto se = e1.isStringExp())
-            {
-                lowerbound = 0;
-                upperbound = se.length;
-            }
-            else if (e1.op == EXP.null_)
-            {
-                lowerbound = 0;
-                upperbound = 0;
-            }
-            else if (VectorExp ve = e1.isVectorExp())
-            {
-                // ve is not handled but a proper error message is returned
-                // this is to prevent https://issues.dlang.org/show_bug.cgi?id=20042
-                lowerbound = 0;
-                upperbound = ve.dim;
-            }
-            else
-                assert(0);
-
             aggregate = e1;
-            firstIndex = lowerbound;
+            upperbound = resolveArrayLength(e1);
         }
         if (upperbound == lowerbound)
             return newval;
@@ -4535,65 +4429,8 @@ public:
 
     override void visit(BinAssignExp e)
     {
-        switch (e.op)
-        {
-        case EXP.addAssign:
-            interpretAssignCommon(e, &Add);
-            return;
-
-        case EXP.minAssign:
-            interpretAssignCommon(e, &Min);
-            return;
-
-        case EXP.concatenateAssign:
-        case EXP.concatenateElemAssign:
-        case EXP.concatenateDcharAssign:
-            interpretAssignCommon(e, &ctfeCat);
-            return;
-
-        case EXP.mulAssign:
-            interpretAssignCommon(e, &Mul);
-            return;
-
-        case EXP.divAssign:
-            interpretAssignCommon(e, &Div);
-            return;
-
-        case EXP.modAssign:
-            interpretAssignCommon(e, &Mod);
-            return;
-
-        case EXP.leftShiftAssign:
-            interpretAssignCommon(e, &Shl);
-            return;
-
-        case EXP.rightShiftAssign:
-            interpretAssignCommon(e, &Shr);
-            return;
-
-        case EXP.unsignedRightShiftAssign:
-            interpretAssignCommon(e, &Ushr);
-            return;
-
-        case EXP.andAssign:
-            interpretAssignCommon(e, &And);
-            return;
-
-        case EXP.orAssign:
-            interpretAssignCommon(e, &Or);
-            return;
-
-        case EXP.xorAssign:
-            interpretAssignCommon(e, &Xor);
-            return;
-
-        case EXP.powAssign:
-            interpretAssignCommon(e, &Pow);
-            return;
-
-        default:
-            assert(0);
-        }
+        assert(foldFunctions[e.op]);
+        interpretAssignCommon(e, foldFunctions[e.op]);
     }
 
     override void visit(PostExp e)
@@ -4602,10 +4439,7 @@ public:
         {
             printf("%s PostExp::interpret() %s\n", e.loc.toChars(), e.toChars());
         }
-        if (e.op == EXP.plusPlus)
-            interpretAssignCommon(e, &Add, 1);
-        else
-            interpretAssignCommon(e, &Min, 1);
+        interpretAssignCommon(e, foldFunctions[e.op], 1);
         debug (LOG)
         {
             if (CTFEExp.isCantExp(result))
@@ -5031,7 +4865,6 @@ public:
                 result = CTFEExp.cantexp;
                 return;
             }
-            assert(pthis);
 
             if (pthis.op == EXP.null_)
             {
@@ -5056,7 +4889,7 @@ public:
             }
         }
 
-        if (fd && fd.semanticRun >= PASS.semantic3done && fd.hasSemantic3Errors)
+        if (fd.semanticRun >= PASS.semantic3done && fd.hasSemantic3Errors)
         {
             eSink.error(e.loc, "CTFE failed because of previous errors in `%s`", fd.toErrMsg());
             result = CTFEExp.cantexp;
@@ -5134,8 +4967,6 @@ public:
             if (istate == &istateComma)
                 ctfeGlobals.stack.endFrame();
         }
-
-        result = CTFEExp.cantexp;
 
         // If the comma returns a temporary variable, it needs to be an lvalue
         // (this is particularly important for struct constructors)
@@ -5223,7 +5054,6 @@ public:
         }
         UnionExp ue1;
         Expression e1 = interpret(&ue1, e.e1, istate);
-        assert(e1);
         if (exceptionOrCant(e1))
             return;
         if (e1.op != EXP.string_ && e1.op != EXP.arrayLiteral && e1.op != EXP.slice && e1.op != EXP.null_)
@@ -5276,7 +5106,6 @@ public:
             return;
         }
         Expression e1 = interpret(pue, e.e1, istate);
-        assert(e1);
         if (exceptionOrCant(e1))
             return;
         if (e1.op != EXP.arrayLiteral && e1.op != EXP.int64 && e1.op != EXP.float64)
@@ -5302,7 +5131,6 @@ public:
             printf("%s VectorArrayExp::interpret() %s\n", e.loc.toChars(), e.toChars());
         }
         Expression e1 = interpret(pue, e.e1, istate);
-        assert(e1);
         if (exceptionOrCant(e1))
             return;
         if (auto ve = e1.isVectorExp())
@@ -5322,7 +5150,6 @@ public:
             printf("%s DelegatePtrExp::interpret() %s\n", e.loc.toChars(), e.toChars());
         }
         Expression e1 = interpret(pue, e.e1, istate);
-        assert(e1);
         if (exceptionOrCant(e1))
             return;
         eSink.error(e.loc, "`%s` cannot be evaluated at compile time", e.toErrMsg());
@@ -5336,7 +5163,6 @@ public:
             printf("%s DelegateFuncptrExp::interpret() %s\n", e.loc.toChars(), e.toChars());
         }
         Expression e1 = interpret(pue, e.e1, istate);
-        assert(e1);
         if (exceptionOrCant(e1))
             return;
         eSink.error(e.loc, "`%s` cannot be evaluated at compile time", e.toErrMsg());
@@ -5606,9 +5432,7 @@ public:
                 result = CTFEExp.cantexp;
                 return;
             }
-            assert(agg.op == EXP.arrayLiteral || agg.op == EXP.string_);
             dinteger_t len = ArrayLength(Type.tsize_t, agg).exp().toInteger();
-            //Type *pointee = ((TypePointer *)agg.type)->next;
             if (sliceBoundsCheck(0, len, ilwr, iupr))
             {
                 eSink.error(e.loc, "pointer slice `[%lld..%lld]` exceeds allocated memory block `[0..%lld]`", ilwr, iupr, len);
@@ -6375,7 +6199,6 @@ public:
             {
                 if (auto t = isType(ex.isTypeidExp().obj))
                 {
-                    import dmd.typesem : toDsymbol;
                     auto sym = t.toDsymbol(null);
                     if (auto ident = (sym ? sym.ident : null))
                     {
@@ -6420,12 +6243,6 @@ public:
         }
 
         result = (*se.elements)[i];
-        if (!result)
-        {
-            eSink.error(e.loc, "internal compiler error: null field `%s`", v.toErrMsg());
-            result = CTFEExp.cantexp;
-            return;
-        }
         if (auto vie = result.isVoidInitExp())
         {
             const s = vie.var.toChars();
@@ -7255,9 +7072,48 @@ private Expression interpret_aaIn(UnionExp* pue, InterState* istate, Expression 
     return pue.exp();
 }
 
+/* Read a value from an AA literal that CTFE doesn't own yet, without
+ * interpreting the whole literal, which copies it.
+ * Only done if all keys are integers or strings and all values are scalars
+ * or strings, as interpreting those can't fail or have side effects.
+ * Returns: null if the literal isn't that simple or the key is missing
+ */
+private Expression readAALiteral(UnionExp* pue, InterState* istate, Expression aa, Expression key)
+{
+    auto ale = aa.isAssocArrayLiteralExp();
+    if (!ale || ale.ownedByCtfe >= OwnedBy.ctfe)
+        return null;
+    foreach (i, k; *ale.keys)
+    {
+        auto v = (*ale.values)[i];
+        if (!k.isIntegerExp() && !k.isStringExp() || v.isConst() != 1 && !v.isStringExp() && !v.isNullExp())
+            return null;
+    }
+
+    Expression ekey = interpretRegion(key, istate);
+    if (exceptionOrCantInterpret(ekey))
+        return ekey;
+    size_t idx;
+    Expression value = findKeyInAA(aa.loc, ale, ekey, &idx);
+    if (!value)
+        return null;
+    value = interpretRegion(value, istate);
+    if (exceptionOrCantInterpret(value))
+        return value;
+
+    // Point into an AA holding only the entry read.
+    auto entry = ctfeEmplaceExp!AssocArrayLiteralExp(aa.loc, new Expressions(ekey), new Expressions(value));
+    entry.type = aa.type;
+    entry.ownedByCtfe = OwnedBy.ctfe;
+    return pointerToAAValue(pue, aa, entry, 0);
+}
+
 // signature is V* _d_aaGetRvalueX(V[K] aa, K key)
 private Expression interpret_aaGetRvalueX(UnionExp* pue, InterState* istate, Expression aa, Expression key)
 {
+    if (auto e = readAALiteral(pue, istate, aa, key))
+        return e;
+
     Expression e1 = interpret(aa, istate);
     if (exceptionOrCantInterpret(e1))
         return e1;
@@ -7482,9 +7338,15 @@ private Expression foreachApplyUtf(UnionExp* pue, InterState* istate, Expression
 
     Expression eresult = null; // ded-store to prevent spurious warning
 
-    // Buffers for encoding
-    char[4] utf8buf = void;
-    wchar[2] utf16buf = void;
+    // Buffer for encoding
+    union U
+    {
+        char[4] c;
+        wchar[2] w;
+        dchar d;
+    }
+    U buf = void;
+    const sz = cast(int) charType.size();
 
     size_t start = rvs ? len : 0;
     size_t end = rvs ? 0 : len;
@@ -7570,22 +7432,8 @@ private Expression foreachApplyUtf(UnionExp* pue, InterState* istate, Expression
 
         // Step 2: encode the dchar in the target encoding
 
-        int charlen = 1; // How many codepoints are involved?
-        switch (charType.size())
-        {
-        case 1:
-            charlen = utf_codeLengthChar(rawvalue);
-            utf_encodeChar(&utf8buf[0], rawvalue);
-            break;
-        case 2:
-            charlen = utf_codeLengthWchar(rawvalue);
-            utf_encodeWchar(&utf16buf[0], rawvalue);
-            break;
-        case 4:
-            break;
-        default:
-            assert(0);
-        }
+        const charlen = utf_codeLength(sz, rawvalue); // How many codepoints are involved?
+        utf_encode(sz, &buf, rawvalue);
         if (rvs)
             currentIndex = indx;
 
@@ -7595,28 +7443,10 @@ private Expression foreachApplyUtf(UnionExp* pue, InterState* istate, Expression
         if (numParams == 2)
             args[0] = ctfeEmplaceExp!IntegerExp(deleg.loc, currentIndex, indexType);
 
-        Expression val = null;
-
         foreach (k; 0 .. charlen)
         {
-            dchar codepoint;
-            switch (charType.size())
-            {
-            case 1:
-                codepoint = utf8buf[k];
-                break;
-            case 2:
-                codepoint = utf16buf[k];
-                break;
-            case 4:
-                codepoint = rawvalue;
-                break;
-            default:
-                assert(0);
-            }
-            val = ctfeEmplaceExp!IntegerExp(str.loc, codepoint, charType);
-
-            args[numParams - 1] = val;
+            const dchar codepoint = sz == 1 ? buf.c[k] : sz == 2 ? buf.w[k] : buf.d;
+            args[numParams - 1] = ctfeEmplaceExp!IntegerExp(str.loc, codepoint, charType);
 
             UnionExp ue = void;
             eresult = interpretFunction(&ue, fd, istate, &args, pthis);

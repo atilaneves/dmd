@@ -1048,6 +1048,17 @@ private final class DsymbolPrettyPrintVisitor : Visitor
 
     void visitEnumMember(EnumMember em)
     {
+        if (em.isDeprecated())
+        {
+            if (em.depdecl && em.depdecl.msg)
+            {
+                buf.put("deprecated(");
+                em.depdecl.msg.expressionToBuffer(*buf, *hgs);
+                buf.put(") ");
+            }
+            else
+                buf.put("deprecated ");
+        }
         if (em.userAttribDecl)
         {
             buf.put("@(");
@@ -1110,29 +1121,34 @@ private final class DsymbolPrettyPrintVisitor : Visitor
 
     void visitAttribDeclaration(AttribDeclaration d)
     {
-        bool hasSTC;
-        if (auto stcd = d.isStorageClassDeclaration)
-        {
-            hasSTC = stcToBuffer(*buf, stcd.stc);
-        }
-
         if (!d.decl)
         {
             buf.put(';');
             buf.writenl();
             return;
         }
+        bool keepBraces = false;
+        if (d.decl.length == 1)
+        {
+            auto inner = (*d.decl)[0];
+            const outerIsLinkage = d.dsym == DSYM.linkDeclaration ||
+                d.dsym == DSYM.cppNamespaceDeclaration || d.dsym == DSYM.cppMangleDeclaration;
+            const innerIsLinkage = inner.dsym == DSYM.linkDeclaration ||
+                inner.dsym == DSYM.cppNamespaceDeclaration || inner.dsym == DSYM.cppMangleDeclaration;
+            keepBraces =
+                (d.dsym == DSYM.alignDeclaration && inner.dsym == DSYM.alignDeclaration) ||
+                (outerIsLinkage && innerIsLinkage &&
+                    (d.dsym == DSYM.linkDeclaration || inner.dsym == DSYM.linkDeclaration));
+        }
         if (d.decl.length == 0 || (hgs.hdrgen && d.decl.length == 1 &&
             ((*d.decl)[0].isUnitTestDeclaration() || (*d.decl)[0].isInvariantDeclaration())))
         {
             // hack for https://issues.dlang.org/show_bug.cgi?id=8081
             // and https://github.com/dlang/dmd/issues/24492: these aren't printed in headers
-            if (hasSTC) buf.put(' ');
             buf.put("{}");
         }
-        else if (d.decl.length == 1)
+        else if (d.decl.length == 1 && !keepBraces)
         {
-            if (hasSTC) buf.put(' ');
             toCBuffer((*d.decl)[0], *buf, *hgs);
             return;
         }
@@ -1152,6 +1168,8 @@ private final class DsymbolPrettyPrintVisitor : Visitor
 
     void visitStorageClassDeclaration(StorageClassDeclaration d)
     {
+        if (stcToBuffer(*buf, d.stc) && d.decl && d.decl.length <= 1)
+            buf.put(' ');
         visitAttribDeclaration(d);
     }
 
@@ -1570,7 +1588,7 @@ private final class DsymbolPrettyPrintVisitor : Visitor
         }
         if (VarDeclaration vd = onemember.isVarDeclaration())
         {
-            if (d.constraint)
+            if (d.constraint || !vd._init)
                 return false;
             if (stcToBuffer(*buf, vd.storage_class))
                 buf.put(' ');
@@ -2206,6 +2224,8 @@ private void visitVarDecl(VarDeclaration v, bool anywritten, ref OutBuffer buf, 
             stc |= STC.extern_;
         if (useTypeof)
             stc &= ~STC.auto_;
+        if (v.type)
+            stc &= ~ModToStc(v.type.mod);
         if (stcToBuffer(buf, stc))
             buf.put(' ');
         if (v.type)

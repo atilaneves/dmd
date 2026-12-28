@@ -451,6 +451,38 @@ static if (1)
         CFA_state_current.regstates[dw_reg].offset = offset;
     }
 
+    /***********************************************
+     * After stack realignment the save slot is at (BP & -alignment) + offset.
+     * SP may have moved again by the time of the call.
+     * Params:
+     *      reg = machine register whose value was saved
+     *      offset = signed byte offset from the aligned frame base
+     *      alignment = stack alignment in bytes (a power of two)
+     */
+    public
+    void dwarf_CFA_aligned_offset(int reg, int offset, int alignment)
+    {
+        cfa_buf.writeByte(DW_CFA_expression);
+        cfa_buf.writeuLEB128(dwarf_regno(reg));
+        const lengthOffset = cfa_buf.length();
+        cfa_buf.writeByte(0); // expression length
+
+        cfa_buf.writeByte(cast(ubyte)(DW_OP_breg0 + dwarf_regno(BP)));
+        cfa_buf.writesLEB128(0);
+        cfa_buf.writeByte(DW_OP_consts);
+        cfa_buf.writesLEB128(-alignment);
+        cfa_buf.writeByte(DW_OP_and);
+        cfa_buf.writeByte(DW_OP_consts);
+        cfa_buf.writesLEB128(offset);
+        cfa_buf.writeByte(DW_OP_plus);
+
+        // Exclude the reserved length byte. A single ULEB128 byte holds only 7 data bits.
+        const length = cfa_buf.length() - lengthOffset - 1;
+        assert(length < 0x80);
+
+        cfa_buf.buf[lengthOffset] = cast(ubyte)length;
+    }
+
     /**************************************
      * Set total size of arguments pushed on the stack.
      * Params:
@@ -2475,8 +2507,9 @@ static if (1)
         }
 
         immutable tym_t ty = tybasic(t.Tty);
+        const bool isCharacter = (t.Tflags & TF.character) != 0;
         // use cached basic type if it's not TYdarray or TYdelegate
-        if (!(t.Tnext && (ty == TYdarray || ty == TYdelegate)))
+        if (!(t.Tnext && (ty == TYdarray || ty == TYdelegate)) && !isCharacter)
         {
             idx = typidx_tab[ty];
             if (idx)
@@ -2678,8 +2711,10 @@ static if (1)
             case TYdchar:
                 ate = DW_ATE_UTF;
                 goto Lsignedstr;
-            case TYshort:
             case TYushort:
+                ate = isCharacter ? DW_ATE_UTF : DW_ATE_unsigned;
+                goto Lsignedstr;
+            case TYshort:
             case TYint:
             case TYuint:
             case TYlong:
@@ -2687,9 +2722,9 @@ static if (1)
                 goto Lsignedstr;
             case TYfloat:
             case TYdouble:
+            case TYreal:
                 ate = DW_ATE_float;
                 goto Lsignedstr;
-            case TYreal:
             case TYifloat:
             case TYidouble:
             case TYireal:
@@ -2702,12 +2737,16 @@ static if (1)
                 goto Lsignedstr;
             Lsignedstr:
                 p = tystring[ty];
+                if (isCharacter)
+                    p = ty == TYuchar ? "char" : "wchar";
                 code = DWARFAbbrev.write!(abbrevTypeBasic);
                 idx = cast(uint)debug_info.buf.length();
                 debug_info.buf.writeuLEB128(code);        // abbreviation code
                 debug_info.buf.writeStringz(p);            // DW_AT_name
                 debug_info.buf.writeByte(tysize(t.Tty)); // DW_AT_byte_size
                 debug_info.buf.writeByte(ate);            // DW_AT_encoding
+                if (isCharacter)
+                    goto Lret;
                 typidx_tab[ty] = idx;
                 return idx;
 
